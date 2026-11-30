@@ -1,0 +1,271 @@
+name: Publicar versión oficial
+
+# ÚNICA forma de publicar una versión oficial (la que reciben las apps por actualización automática).
+# Actions → «Publicar versión oficial» → Run workflow → escribir la versión y el commit → aprobar.
+#
+# Orden de seguridad:
+#  1. verificar: versión válida y mayor que la última oficial, commit del repositorio con la misma
+#     versión, CI y «Pruebas en Windows» en verde para ESE commit, sin etiqueta ni release previa,
+#     y el entorno «production-release» protegido con aprobación obligatoria.
+#  2. compilar: instalador, portable y SHA-256 desde ese commit (sin secretos).
+#  3. aprobar: GitHub se detiene hasta que el administrador aprueba en «production-release».
+#  4. firmar y publicar: firma estable.json con la clave actual (sin mostrarla), la verifica con la
+#     raíz de la app, sube todo a un BORRADOR (invisible para las apps), descarga el borrador y vuelve
+#     a comprobar firmas y SHA-256, y solo entonces lo convierte en la versión oficial («latest»).
+# Si algo falla, no se publica nada (como mucho queda un borrador, que las apps no ven).
+# Ver docs/ACTUALIZACIONES.md → «Publicar una versión oficial».
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión a publicar (por ejemplo 1.4.0)"
+        required: true
+        type: string
+      ref:
+        description: "Commit (SHA completo o corto) o etiqueta a publicar"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Nunca dos publicaciones a la vez (la segunda espera; ninguna se cancela a mitad).
+concurrency:
+  group: publicar-version-oficial
+  cancel-in-progress: false
+
+env:
+  ENTORNO_APROBACION: production-release
+  # Dónde está la clave de publicación. Por defecto el entorno «publicacion» (donde ya está cargada).
+  # Si la cargás en «production-release», creá la variable de repositorio H939_FIRMA_ENTORNO con ese
+  # nombre y alcanza con una sola aprobación.
+  ENTORNO_FIRMA: ${{ vars.H939_FIRMA_ENTORNO || 'publicacion' }}
+
+jobs:
+  verificar:
+    name: Verificar versión, commit y pruebas
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.datos.outputs.version }}
+      sha: ${{ steps.datos.outputs.sha }}
+      aprobacion_separada: ${{ steps.entornos.outputs.aprobacion_separada }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Versión y commit
+        id: datos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          V="${VERSION#v}"; V="$(printf '%s' "$V" | tr -d '[:space:]')"
+          [[ "$V" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || { echo "::error::«$VERSION» no es una versión válida (formato X.Y.Z, sin «-beta»)."; exit 1; }
+          R="$(printf '%s' "$REF" | tr -d '[:space:]')"
+          [[ "$R" =~ ^[0-9A-Za-z._/-]+$ ]] || { echo "::error::«$REF» no es un commit ni una etiqueta válida."; exit 1; }
+          SHA="$(git rev-parse --verify --quiet "$R^{commit}" || true)"
+          [ -n "$SHA" ] || { echo "::error::El commit o la etiqueta «$R» no existe en el repositorio."; exit 1; }
+          # Tiene que estar en una rama del repositorio (no un commit suelto de otro lado).
+          ramas="$(git branch -r --contains "$SHA" | sed 's/^ *//' | grep -v -- '->' || true)"
+          [ -n "$ramas" ] || { echo "::error::El commit $SHA no pertenece a ninguna rama del repositorio."; exit 1; }
+          echo "Commit $SHA, en: ${ramas//$'\n'/ }"
+          # La versión escrita en ese commit tiene que ser exactamente la pedida.
+          vconf="$(git show "$SHA:src-tauri/tauri.conf.json" | sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' | head -n1)"
+          vcargo="$(git show "$SHA:Cargo.toml" | sed -n 's/^version = "\([^"]*\)".*/\1/p' | head -n1)"
+          [ "$vconf" = "$V" ] || { echo "::error::El commit tiene la versión «$vconf» en tauri.conf.json, no $V."; exit 1; }
+          [ "$vcargo" = "$V" ] || { echo "::error::El commit tiene la versión «$vcargo» en Cargo.toml, no $V."; exit 1; }
+          git show "$SHA:CHANGELOG.md" | grep -q "^## $V\b" || { echo "::error::CHANGELOG.md de ese commit no tiene la sección «## $V»."; exit 1; }
+          # No pisar nada ya publicado: ni etiqueta ni release (publicada) con esa versión.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
+            echo "::error::La etiqueta v$V ya existe: esa versión ya se publicó (o se intentó). Usá una versión nueva."; exit 1
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name, (.draft|tostring)] | @tsv' > releases.tsv
+          if awk -F'\t' -v t="v$V" '$1==t && $2=="false"' releases.tsv | grep -q .; then
+            echo "::error::Ya hay una release publicada v$V: no se sobrescribe."; exit 1
+          fi
+          # Mayor que cualquier versión oficial ya publicada.
+          ultima="$(awk -F'\t' '$2=="false"{print $1}' releases.tsv | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)"
+          if [ -n "$ultima" ]; then
+            [ "$(printf '%s\n%s\n' "$ultima" "$V" | sort -V | tail -n1)" = "$V" ] && [ "$ultima" != "$V" ] \
+              || { echo "::error::$V no es mayor que la última versión oficial ($ultima)."; exit 1; }
+          fi
+          echo "Última versión oficial: ${ultima:-ninguna}. Se publicará: $V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: CI y «Pruebas en Windows» en verde para ese commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.datos.outputs.sha }}
+        run: |
+          set -euo pipefail
+          for wf in ci.yml pruebas-windows.yml; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$SHA&status=success&per_page=1" --jq '.workflow_runs[0].html_url // empty')"
+            [ -n "$run" ] || { echo "::error::El commit $SHA no tiene «$wf» en verde: no se publica."; exit 1; }
+            echo "$wf aprobado: $run"
+          done
+      - name: Entornos protegidos con aprobación obligatoria
+        id: entornos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$ENTORNO_FIRMA" in publicacion|production-release) ;; *)
+            echo "::error::La variable H939_FIRMA_ENTORNO solo puede ser «publicacion» o «production-release»."; exit 1;; esac
+          for e in "$ENTORNO_APROBACION" "$ENTORNO_FIRMA"; do
+            if ! datos="$(gh api "repos/$GITHUB_REPOSITORY/environments/$e" 2>/dev/null)"; then
+              echo "::error::No existe el entorno «$e». Crealo en Settings → Environments con «Required reviewers» (ver docs/ACTUALIZACIONES.md). No se publica nada."; exit 1
+            fi
+            n="$(jq '[.protection_rules[]? | select(.type=="required_reviewers") | .reviewers[]?] | length' <<<"$datos")"
+            [ "$n" -gt 0 ] || { echo "::error::El entorno «$e» no exige aprobación (Required reviewers). Configuralo antes de publicar. No se publica nada."; exit 1; }
+            echo "Entorno «$e»: aprobación obligatoria ($n revisor/es)."
+          done
+          if [ "$ENTORNO_FIRMA" = "$ENTORNO_APROBACION" ]; then echo "aprobacion_separada=false"; else echo "aprobacion_separada=true"; fi >> "$GITHUB_OUTPUT"
+
+  compilar:
+    name: Compilar Windows x64
+    runs-on: ubuntu-24.04
+    needs: verificar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verificar.outputs.sha }}
+          persist-credentials: false
+      - name: Herramientas
+        timeout-minutes: 15
+        run: |
+          scripts/ci-apt.sh mingw-w64 nsis zip
+          rustup toolchain install
+      # Sin caché: compilación limpia y reproducible del commit elegido.
+      - name: Compilar
+        run: scripts/compilar-windows.sh
+      - name: Sin secretos ni ganchos de prueba en el ejecutable
+        run: scripts/verificar-secretos.sh target/x86_64-pc-windows-gnu/release/939Host.exe --release
+      - name: Instalador, portable y SHA-256
+        env:
+          V: ${{ needs.verificar.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/empaquetar.sh "$V"
+          for f in "939Host-$V-instalador.exe" "939Host-$V-portable.zip" SHA256SUMS.txt; do
+            [ -s "dist/$f" ] || { echo "::error::Falta dist/$f"; exit 1; }
+          done
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: entrega
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+
+  # Puerta de aprobación: GitHub espera aquí hasta que el administrador aprueba.
+  # (Si la clave está en el mismo entorno, la aprobación se pide directamente en «firmar y publicar».)
+  aprobar:
+    name: Aprobación del administrador
+    runs-on: ubuntu-24.04
+    needs: [verificar, compilar]
+    if: needs.verificar.outputs.aprobacion_separada == 'true'
+    environment: production-release
+    steps:
+      - name: Aprobado
+        run: echo "Aprobado por ${{ github.actor }} para publicar ${{ needs.verificar.outputs.version }} (${{ needs.verificar.outputs.sha }})."
+
+  publicar:
+    name: Firmar, verificar y publicar
+    runs-on: ubuntu-24.04
+    needs: [verificar, compilar, aprobar]
+    # Solo si todo lo anterior salió bien y hubo aprobación (en «aprobar» o en este mismo entorno).
+    if: >-
+      always() && needs.verificar.result == 'success' && needs.compilar.result == 'success' &&
+      (needs.aprobar.result == 'success' ||
+       (needs.aprobar.result == 'skipped' && needs.verificar.outputs.aprobacion_separada == 'false'))
+    environment: ${{ vars.H939_FIRMA_ENTORNO || 'publicacion' }}
+    permissions:
+      contents: write        # borrador y publicación de la release
+      id-token: write        # atestación de procedencia
+      attestations: write
+    env:
+      V: ${{ needs.verificar.outputs.version }}
+      SHA: ${{ needs.verificar.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verificar.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: entrega
+          path: dist
+      - name: Herramienta de firma
+        run: |
+          rustup toolchain install
+          cargo build --locked --release -p host939-update --features propietario --bin 939publicar
+      - name: Firmar la actualización (estable.json) y verificarla con la raíz de la app
+        env:
+          H939_CLAVE_PUBLICACION: ${{ secrets.H939_CLAVE_PUBLICACION }}
+        run: |
+          set -euo pipefail
+          [ -n "$H939_CLAVE_PUBLICACION" ] || { echo "::error::Falta el secreto H939_CLAVE_PUBLICACION en el entorno «$ENTORNO_FIRMA»: no se publica nada."; exit 1; }
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          mapfile -t siguientes < <(printf '%s\n' actualizaciones/raiz-*.json | sort -V | tail -n +2)
+          scripts/firmar-actualizacion.sh "$V" dist src-tauri/distribucion.json actualizaciones/raiz-1.json "${siguientes[@]}"
+          cp actualizaciones/raiz-*.json dist/
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            dist/*.exe
+            dist/*.zip
+      - name: Preparar la release como borrador (invisible para las apps)
+        run: |
+          set -euo pipefail
+          # Un borrador que haya quedado de un intento fallido se reemplaza (nunca una release publicada).
+          estado="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"v$V\") | .draft")"
+          case "$estado" in
+            "") ;;
+            true) echo "Quedó un borrador de v$V de un intento anterior: se reemplaza."; gh release delete "v$V" --yes ;;
+            *) echo "::error::Ya existe una release publicada v$V: no se sobrescribe."; exit 1 ;;
+          esac
+          scripts/notas-release.sh "$V" > notas.md
+          [ -s notas.md ] || { echo "::error::No hay notas para $V en CHANGELOG.md."; exit 1; }
+          gh release create "v$V" --draft --title "939 Host $V" --notes-file notas.md --target "$SHA" \
+            "dist/939Host-$V-instalador.exe" "dist/939Host-$V-portable.zip" dist/SHA256SUMS.txt \
+            dist/estable.json dist/raiz-*.json
+      - name: Comprobar el borrador tal como lo van a descargar
+        run: |
+          set -euo pipefail
+          rm -rf comprobacion && mkdir comprobacion
+          gh release download "v$V" --dir comprobacion
+          esperado="939Host-$V-instalador.exe 939Host-$V-portable.zip SHA256SUMS.txt estable.json $(cd dist && ls raiz-*.json)"
+          for f in $esperado; do [ -s "comprobacion/$f" ] || { echo "::error::Falta $f en el borrador."; exit 1; }; done
+          (cd comprobacion && sha256sum -c SHA256SUMS.txt)
+          for f in $esperado; do cmp -s "dist/$f" "comprobacion/$f" || { echo "::error::$f subido no coincide con el preparado."; exit 1; }; done
+          # Firma y archivos, como los valida la app: con la raíz inicial y desde una 1.3.0 instalada.
+          target/release/939publicar verificar --raiz-inicial actualizaciones/raiz-1.json \
+            --publicacion comprobacion/estable.json --instalada 1.3.0 | tee verificacion.txt
+          grep -q "939Host-$V-instalador.exe coincide" verificacion.txt || { echo "::error::El instalador no coincide con la firma."; exit 1; }
+          grep -q "Para una PC con 1.3.0: Offer" verificacion.txt || { echo "::error::Una PC con 1.3.0 no recibiría esta versión."; exit 1; }
+          # La raíz incluida en la app de ese commit acepta la firma (misma cadena de confianza).
+          jq '.raiz' src-tauri/distribucion.json > comprobacion/raiz-app.json
+          target/release/939publicar verificar --raiz-inicial comprobacion/raiz-app.json --publicacion comprobacion/estable.json
+      - name: Publicar como versión oficial
+        run: |
+          set -euo pipefail
+          # Última comprobación justo antes de publicar: nadie publicó esta versión mientras tanto.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
+            echo "::error::Apareció la etiqueta v$V mientras se preparaba: no se publica (el borrador queda para revisar)."; exit 1
+          fi
+          # --latest: la dirección de actualizaciones (releases/latest/download) pasa a apuntar a esta.
+          gh release edit "v$V" --draft=false --latest
+          url="$(gh release view "v$V" --json url,isDraft --jq 'select(.isDraft==false) | .url')"
+          [ -n "$url" ] || { echo "::error::La release no quedó publicada."; exit 1; }
+          echo "✔ Publicada 939 Host $V: $url" | tee -a "$GITHUB_STEP_SUMMARY"
