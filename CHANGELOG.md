@@ -1,8 +1,18 @@
 # Registro de cambios
 
-## 1.3.0
+## 1.4.0
 
-Primera versión oficial desde la 0.9.0. Reúne todo lo de las versiones de prueba 1.1.0, 1.2.0 y 1.3.0.
+Primera versión oficial desde la 0.9.0. Reúne todo lo de las versiones de prueba 1.1.0, 1.2.0 y 1.3.0, más lo corregido en la prueba real entre dos PCs.
+
+**Lo corregido en la prueba entre dos PCs**
+- Todas las PCs ven el mismo estado al instante: el aviso de cada cambio se reintenta hasta que llega, un informe viejo nunca pisa uno nuevo y, si había una consulta en curso, se vuelve a preguntar apenas responde.
+- Nunca se enciende un mundo viejo: antes de encender se pregunta a las demás PCs; si otra tiene una versión más nueva se copia (o se enciende allá), y si la tiene una PC desconectada no se enciende y se explica por qué. La carpeta del servidor lleva su versión: si quedó atrás de un punto ya copiado, se coloca antes de encender.
+- Minecraft dice lo que pasa de verdad al entrar (apagado, iniciando, guardando, pasando a otra PC), no «iniciando en la nueva PC» cuando se detuvo a propósito.
+- Avisos abajo a la derecha: uno por operación, con X en todos (oculta solo en esa PC, no cancela nada) y sin quedar trabados en «Sincronizando».
+- Administrador y amigos: los amigos invitados pueden iniciar, detener, administrar jugadores e inventarios y cambiar ajustes por defecto; el administrador los ajusta en ⋮ y conserva lo exclusivo (borrar, invitar y quitar, permisos, pasar la administración).
+- Invitar amigos sin códigos: la invitación llega por el chat con un botón «Unirme al servidor».
+- Copiar servidor (⋮), botón Actualizar, «Pasar a otra PC» a la vista, direcciones en cuatro datos simples y la foto de cada persona en el chat.
+
 
 **Servidor compartido entre PCs**
 - «Iniciar» y «Detener» desde cualquier PC del grupo actúan en la PC que aloja; el estado, los jugadores, el tiempo por tick, los TPS y la memoria se ven en vivo en todas.

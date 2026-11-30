@@ -143,3 +143,27 @@ Repitan solo esto si lo anterior ya pasó.
     «Encendido fuera de 939 Host» con su versión y jugadores, y *Iniciar* no abre otra copia.
 38. **Vincular otro servidor**: *Servidores → Vincular* con la IP de un servidor de la otra PC
     (red local). → Muestra «Responde» con versión y jugadores; apagado, «No responde».
+
+## Versión 1.4.0: escenarios A–G (dos PCs reales, cada una en su casa)
+
+Antes: las dos con la 1.4.0 instalada. «A» = PC de bout, «B» = PC de Archimak (invitado con
+*Invitar amigos* → «Pueden alojarlo en su PC»). Anoten el resultado de cada paso.
+
+**A · Iniciar y detener.** A inicia → B lo ve «Encendido» en pocos segundos sin tocar nada. B toca
+*Detener* → A ve «Detenido» enseguida y el servidor se detiene una sola vez; en el Minecraft de B, al
+reconectar, dice «El servidor está apagado…» (no «iniciando en otra PC»). Repetir con B iniciando.
+**B · Pasar a otra PC.** A aloja → B *Solicitar ser anfitrión* → A acepta (o A toca *Pasar a otra
+PC* en el encabezado). Se ve el progreso; al terminar, las dos muestran a B como anfitriona. Entren
+a jugar: está lo último que se hizo antes del traspaso. Repetir con B por datos del celular.
+**C · Persistencia.** Construyan algo, detengan, cierren 939 Host en las dos PCs, ábranlo y enciendan
+desde la otra PC. Lo construido tiene que estar. Variante: detengan en A, desconecten A de Internet
+y enciendan en B → B enciende con lo último si lo había copiado; si no, dice que la versión más
+nueva está en A y no enciende un mundo viejo.
+**D · Inventario.** Con alguien jugando, B (amigo) da, quita, cambia cantidad y arrastra objetos.
+En el juego se ve el cambio; en A, la ficha se actualiza sola.
+**E · Avisos.** Iniciar, detener, pasar a otra PC y un pedido rechazado: ningún aviso queda trabado.
+Cerrar uno con la X en A: en B sigue (cada PC cierra los suyos).
+**F · Desconexión.** Con el servidor en A, desconecten B un minuto y vuelvan: B ve el estado actual
+sin tocar Actualizar y no impone nada viejo.
+**G · Permisos.** En A, ⋮ de B → quitar «Administrar jugadores e inventarios» → B ya no puede cambiar
+inventarios (la ficha se ve igual). Volver a darlo. ⋮ → *Quitar del servidor* → B pierde el acceso.

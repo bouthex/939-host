@@ -62,10 +62,9 @@ Estado real de la confianza (25/11/2026):
   anterior, cuya clave privada ya no existe: no se puede firmar nada que acepten, y no se inventa una
   transición. **Hay que instalar la 1.3.0 una vez a mano**, encima de la que esté (se conservan todos los
   datos; la CI lo prueba desde la v0.9.0 publicada).
-- **Desde la 1.3.0** (y las compilaciones de prueba 1.3.0 entregadas el 24 y 25/11, que ya traen la raíz
-  nueva y no tienen ganchos de prueba), las siguientes versiones oficiales llegan solas. Una compilación
-  de prueba 1.3.0 no recibe la release oficial 1.3.0 como actualización (es la misma versión): para
-  pasar a la oficial se instala una vez a mano; desde ahí, todo es automático.
+- **Desde la 1.3.0** (las compilaciones de prueba 1.3.0 entregadas el 24 y 25/11 ya traen la raíz nueva
+  y no tienen ganchos de prueba), las siguientes versiones oficiales llegan solas. La release oficial
+  será la **1.4.0**: quien tenga una 1.3.0 de prueba la recibe sola (es una versión mayor).
 
 ## Publicar una versión oficial
 

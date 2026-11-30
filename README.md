@@ -305,9 +305,9 @@ arranca, vuelve sola a la anterior. Servidores, mundos, mods, grupos, perfil y c
 como estaban. Nunca se actualiza con un servidor encendido; si estás usando la app, aparece un aviso
 «Actualizar ahora». También en Configuración → Actualizaciones → *Buscar actualizaciones*.
 
-Si tenés la 0.9.0 o una versión de prueba anterior (1.1.0, 1.2.0), instalá la 1.3.0 **una vez a mano**
-encima de la que tengas (se conservan todos los datos): esas versiones confían en una clave de
-publicación anterior. Desde la 1.3.0, las siguientes llegan solas.
+Si tenés la 0.9.0 o una versión de prueba anterior a la 1.3.0 (1.1.0, 1.2.0), instalá la versión
+nueva **una vez a mano** encima de la que tengas (se conservan todos los datos): esas versiones
+confían en una clave de publicación anterior. Desde la 1.3.0, las siguientes llegan solas.
 </details>
 
 <details><summary><b>Windows me muestra un aviso al abrirlo</b></summary>
