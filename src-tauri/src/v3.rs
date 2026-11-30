@@ -160,8 +160,12 @@ async fn edit_permission(app: &AppHandle, id: &str) -> Result<Route, String> {
     let share = host939_core::network::load_share(id);
     if !share.enabled { return Ok(Route::Local("esta PC".into())); }
     let me = match app.state::<crate::network::Cluster>().node().await { Ok(n) => n.id(), Err(_) => return Err("La red del grupo todavía no está lista.".into()) };
-    if share.member(&me).map(|m| m.role != "propietario").unwrap_or(true) {
-        return Err("Solo la PC propietaria del servidor puede cambiar la vida, el hambre, la experiencia o el inventario de los jugadores.".into());
+    // La administradora y los amigos invitados (tienen el permiso por defecto, salvo que la
+    // administradora se lo haya quitado).
+    match share.member(&me) {
+        None => return Err("No sos parte de este servidor.".into()),
+        Some(m) if !m.may("jugadores") => return Err("La administradora del servidor te quitó el permiso de administrar jugadores.".into()),
+        _ => {}
     }
     if let Some(l) = host939_core::lease::read(id) {
         if l.state == host939_core::lease::LeaseState::Hosting && l.host != me { return Ok(Route::Remote); }

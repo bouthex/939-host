@@ -227,7 +227,7 @@ mod t {
     use host939_core::network::Member;
     fn key(n: u8) -> SecretKey { SecretKey::from_bytes(&[n; 32]) }
     fn id(k: &SecretKey) -> String { k.public().to_string() }
-    fn m(k: &SecretKey, role: &str) -> Member { Member { node_id: id(k), name: "x".into(), joined_at: "t".into(), role: role.into() } }
+    fn m(k: &SecretKey, role: &str) -> Member { Member { node_id: id(k), name: "x".into(), joined_at: "t".into(), role: role.into(), deny: vec![] } }
     fn doc(owner: &SecretKey, others: &[(&SecretKey, &str)], rev: u64) -> ShareConfig {
         let mut s = ShareConfig { enabled: true, ..Default::default() };
         s.members.push(m(owner, "propietario"));

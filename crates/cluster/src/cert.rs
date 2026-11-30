@@ -188,8 +188,8 @@ mod t {
     fn id(k: &SecretKey) -> String { k.public().to_string() }
     fn group(owner: &SecretKey, others: &[(&SecretKey, &str)]) -> ShareConfig {
         let mut s = ShareConfig { enabled: true, ..Default::default() };
-        s.members.push(Member { node_id: id(owner), name: "O".into(), joined_at: "t".into(), role: "propietario".into() });
-        for (k, r) in others { s.members.push(Member { node_id: id(k), name: "x".into(), joined_at: "t".into(), role: (*r).into() }); }
+        s.members.push(Member { node_id: id(owner), name: "O".into(), joined_at: "t".into(), role: "propietario".into(), deny: vec![] });
+        for (k, r) in others { s.members.push(Member { node_id: id(k), name: "x".into(), joined_at: "t".into(), role: (*r).into(), deny: vec![] }); }
         s.owner_pin = Some(id(owner));
         s
     }
@@ -350,8 +350,8 @@ mod costo {
         let k = |n: u8| SecretKey::from_bytes(&[n; 32]);
         let (o, c) = (k(1), k(2));
         let mut g = ShareConfig { enabled: true, ..Default::default() };
-        for (key, r) in [(&o, "propietario"), (&c, "coanfitrion")] { g.members.push(Member { node_id: key.public().to_string(), name: "x".into(), joined_at: "t".into(), role: r.into() }); }
-        for i in 0..18u8 { g.members.push(Member { node_id: k(10 + i).public().to_string(), name: "x".into(), joined_at: "t".into(), role: "jugador".into() }); }
+        for (key, r) in [(&o, "propietario"), (&c, "coanfitrion")] { g.members.push(Member { node_id: key.public().to_string(), name: "x".into(), joined_at: "t".into(), role: r.into(), deny: vec![] }); }
+        for i in 0..18u8 { g.members.push(Member { node_id: k(10 + i).public().to_string(), name: "x".into(), joined_at: "t".into(), role: "jugador".into(), deny: vec![] }); }
         g.owner_pin = Some(o.public().to_string());
         g.card = Some(serde_json::json!({ "rev": 1 }));
         let mut gen = Lease { epoch: 1, host: o.public().to_string(), host_name: "h".into(), state: LeaseState::Hosting, since: "t".into(), required: (0, 0), kind: LeaseKind::Genesis, issuer: String::new(), prev: None, votes: vec![], sig: None };

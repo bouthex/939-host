@@ -269,6 +269,31 @@ fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
 /// Toma un punto de restauración. Si el servidor está encendido, pausa el guardado solo
 /// mientras se capturan los archivos que cambiaron.
 pub fn take(mgr: &Manager, id: &str, label: &str, kind: &str, mc_version: &str) -> AppResult<SnapshotInfo> {
+    let r = take_inner(mgr, id, label, kind, mc_version);
+    // La carpeta del servidor es, en este momento, exactamente este punto.
+    if let Ok(i) = &r { if i.counts_for_sync() { set_run_version(id, i.freshness()); } }
+    r
+}
+
+/// Versión del mundo que tiene la carpeta del servidor (época y número del punto que coincide
+/// con ella). Sirve para saber si la carpeta quedó atrás de un punto más nuevo que llegó de otra
+/// PC: los puntos que se copian no tocan la carpeta, así que sin esto una PC podía encender con
+/// su mundo viejo teniendo el nuevo guardado al lado.
+fn run_version_path(id: &str) -> std::path::PathBuf { paths::server_dir(id).join("run-version.json") }
+pub fn run_version(id: &str) -> Option<(u64, u64)> { paths::read_json(&run_version_path(id)).ok() }
+pub fn set_run_version(id: &str, v: (u64, u64)) { let _ = paths::write_json(&run_version_path(id), &v); }
+
+/// ¿La carpeta del servidor está detrás del último punto de esta PC? (Entonces hay que colocarlo
+/// antes de encender.) Sin registro (instalaciones anteriores): se compara el contenido.
+pub fn disk_is_behind(id: &str) -> bool {
+    let Some(lat) = latest(id) else { return false };
+    if let Some(v) = run_version(id) { return v < lat.freshness(); }
+    let run = paths::server_run_dir(id);
+    if !run.join("world").join("level.dat").exists() { return true; }
+    read_snapshot(id, &lat.id).map(|s| !same_as_disk(&run, &s)).unwrap_or(false)
+}
+
+fn take_inner(mgr: &Manager, id: &str, label: &str, kind: &str, mc_version: &str) -> AppResult<SnapshotInfo> {
     let rt = mgr.runtime(id);
     {
         let mut r = rt.lock().unwrap();
@@ -304,6 +329,12 @@ pub fn restore(mgr: &Manager, id: &str, snap_id: &str, mc_version: &str) -> AppR
 /// de que no esté corriendo). Se usa al restaurar y cuando esta PC pasa a ser la anfitriona.
 /// Nunca destruye nada: lo actual queda como punto "seguridad" y en la Papelera.
 pub fn materialize(id: &str, snap_id: &str, mc_version: &str) -> AppResult<()> {
+    let r = materialize_inner(id, snap_id, mc_version);
+    if r.is_ok() { if let Ok(s) = read_snapshot(id, snap_id) { set_run_version(id, (s.info.epoch, s.info.seq)); } }
+    r
+}
+
+fn materialize_inner(id: &str, snap_id: &str, mc_version: &str) -> AppResult<()> {
     let snap = read_snapshot(id, snap_id)?;
     // Verificar que estén todos los bloques antes de tocar nada.
     for f in &snap.files {

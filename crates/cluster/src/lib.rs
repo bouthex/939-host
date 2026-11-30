@@ -605,6 +605,8 @@ pub fn assess(cand: &HostProfile, cand_score: u32, mine: &HostProfile, my_score:
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemberStatus {
+    /// Permisos quitados por la administradora (vacío: todos los habituales).
+    pub deny: Vec<String>,
     pub node_id: String,
     pub name: String,
     pub symbol: String,
@@ -786,7 +788,7 @@ impl GroupNode {
         let mut s = network::load_share(server);
         s.enabled = true;
         if s.member(&self.inner.me).is_none() {
-            s.members.insert(0, Member { node_id: self.inner.me.clone(), name: self.inner.name(), joined_at: chrono::Local::now().to_rfc3339(), role: "propietario".into() });
+            s.members.insert(0, Member { node_id: self.inner.me.clone(), name: self.inner.name(), joined_at: chrono::Local::now().to_rfc3339(), role: "propietario".into(), deny: vec![] });
         }
         let prev_rev = rev(&s).unwrap_or(0);
         s.card = Some(card_for(&cfg, prev_rev));
@@ -1554,6 +1556,12 @@ impl GroupNode {
             return Ok(());
         };
         if l.held_by(&self.inner.me) {
+            // El permiso guardado en esta PC puede ser viejo (otra PC lo tomó y jugó mientras esta
+            // estaba desconectada o no recibió el aviso). Antes de encender con el mundo local se
+            // pregunta al grupo y, si hay una versión más nueva, se copia primero: si no, se
+            // encendería un mundo viejo (se «pierde» lo último jugado).
+            self.inner.ensure_newest(server).await?;
+            if !lease::read(server).map(|l| l.held_by(&self.inner.me)).unwrap_or(false) { return Box::pin(self.prepare_start(server)).await; }
             self.inner.with_state(server, |s| s.fenced = false);
             return Ok(());
         }
@@ -1650,6 +1658,23 @@ impl GroupNode {
             Resp::Err { msg } => bail!(msg),
             _ => bail!("respuesta inesperada"),
         }
+    }
+
+    /// La administradora cambia los permisos de un amigo (lista firmada: vale en todas las PCs).
+    pub async fn set_member_perms(&self, server: &str, node: &str, deny: Vec<String>) -> Result<()> {
+        if !self.inner.is_owner(server) { bail!("Solo la administradora del servidor cambia permisos."); }
+        let valid: Vec<String> = deny.into_iter().filter(|d| network::PERMS.iter().any(|(k, _)| k == d)).collect();
+        let mut s = network::load_share(server);
+        let m = s.members.iter_mut().find(|m| m.node_id == node && m.role != "propietario").ok_or_else(|| anyhow!("Esa persona ya no está en el servidor."))?;
+        m.deny = valid;
+        self.inner.commit(server, &mut s)?;
+        audit(server, "member-perms", node);
+        self.inner.local.changed(server);
+        for m in s.members.iter().filter(|m| m.node_id != self.inner.me) {
+            let (inner, n, srv) = (self.inner.clone(), m.node_id.clone(), server.to_string());
+            tokio::spawn(async move { let _ = inner.rpc_timeout(&n, &Req::SyncNow { server: srv }, Duration::from_secs(4)).await; });
+        }
+        Ok(())
     }
 
     /// Pasa el servidor a otra PC del grupo (planificado). `target`: id del nodo, o el mejor disponible.
@@ -1815,6 +1840,7 @@ impl GroupNode {
                 info.map(|i| (i.running && online, i.can_host, i.score, i.latest.clone())).unwrap_or((false, false, 0, None))
             };
             members.push(MemberStatus {
+                deny: m.deny.clone(),
                 node_id: m.node_id.clone(), name: if is_me { inner.name() } else { info.map(|i| i.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| m.name.clone()) },
                 symbol: if is_me { inner.symbol() } else { info.map(|i| i.symbol.clone()).unwrap_or_default() },
                 role: m.role.clone(), is_me, online, running, is_host: l.as_ref().map(|l| l.held_by(&m.node_id)).unwrap_or(false),
@@ -2626,6 +2652,55 @@ impl Inner {
     }
 
     /// Coloca en disco el punto más reciente (si lo actual es distinto, lo actual queda como seguridad).
+    /// Antes de encender en esta PC: consulta al grupo (aprende el permiso más nuevo) y compara
+    /// la versión del mundo de esta PC con la última que anunció cada PC (también las
+    /// desconectadas, con lo último que se supo de ellas). Si hay una más nueva, la copia de una
+    /// PC conectada y la deja lista; si solo la tiene una PC desconectada, no enciende y lo dice.
+    async fn ensure_newest(self: &Arc<Self>, server: &str) -> Result<()> {
+        self.tick_server(server).await;
+        // Una respuesta nueva de cada PC conectada que puede alojar, pedida ahora (la vuelta de
+        // arriba puede haber salteado a alguna con una consulta vieja en curso): su permiso y su
+        // último punto cuentan antes de decidir.
+        let share = network::load_share(server);
+        let window = self.timing.host_dead;
+        let peers: Vec<String> = share.members.iter().filter(|m| m.node_id != self.me && m.can_host() && self.recently_ok(server, &m.node_id, window)).map(|m| m.node_id.clone()).collect();
+        let req = Req::Info { server: server.into() };
+        let answers = futures_util::future::join_all(peers.iter().map(|n| self.rpc_timeout(n, &req, Duration::from_secs(5)))).await;
+        for (n, r) in peers.iter().zip(answers) {
+            if let Ok(Resp::Info(i)) = r {
+                if let Some(l) = &i.lease { if self.accept_lease(server, l, n).await { self.after_lease_change(server).await; } }
+                self.with_state(server, |s| { s.last_ok.insert(n.clone(), Instant::now()); if info_newer(s.infos.get(n), &i) { s.infos.insert(n.clone(), i); } });
+            }
+        }
+        if !lease::read(server).map(|l| l.held_by(&self.me)).unwrap_or(false) { return Ok(()); }
+        let mine = fresh(&snapshots::latest(server));
+        let window = self.timing.poll * 3;
+        let best = self.with_state(server, |s| {
+            s.infos.iter().filter_map(|(n, i)| i.latest.as_ref().map(|l| (l.freshness(), n.clone(), i.name.clone(), l.id.clone(), s.last_ok.get(n).map(|t| t.elapsed() < window).unwrap_or(false))))
+                .max_by(|a, b| a.0.cmp(&b.0).then(a.4.cmp(&b.4)))
+        });
+        let behind = |me: &Self| -> Result<()> {
+            // Esta PC ya tiene guardado un punto más nuevo que lo que hay en la carpeta del
+            // servidor (lo copió mientras otra PC jugaba): se coloca antes de encender.
+            if snapshots::disk_is_behind(server) {
+                me.local.note(server, "La carpeta del servidor tenía una versión anterior del mundo: se colocó la última antes de encender (la anterior quedó en Copias).");
+            }
+            Ok(())
+        };
+        let Some((_, node, name, snap, online)) = best.filter(|b| b.0 > mine) else {
+            behind(self)?;
+            if snapshots::disk_is_behind(server) { self.place_latest(server).await?; }
+            return Ok(());
+        };
+        if !online {
+            bail!("La última versión del mundo está en la PC de {}, que no está conectada: si se encendiera acá se perdería lo último que se jugó allá. Esperá a que se conecte (se copia sola) o, si sabés que esa PC no va a volver, usá «Recuperar aquí».", nice(&name));
+        }
+        self.local.op(server, "Copiando la última versión", &format!("La PC de {} tiene una versión más nueva del mundo: se copia antes de encender.", nice(&name)), None);
+        let r = async { self.pull(server, &node, &snap).await?; self.place_latest(server).await }.await;
+        self.local.op_end(server, "Copiando la última versión", r.as_ref().err().map(|e| e.to_string()).as_deref());
+        r.map_err(|e| anyhow!("No se pudo copiar la versión más nueva desde la PC de {} ({e}); no se encendió para no usar un mundo viejo.", nice(&name)))
+    }
+
     async fn place_latest(&self, server: &str) -> Result<()> {
         let Some(latest) = snapshots::latest(server) else { return Ok(()) };
         let s = server.to_string();
@@ -2651,7 +2726,10 @@ impl Inner {
         }
         let r = async {
             match lease::read(server) {
-                Some(l) if l.held_by(&self.me) => {}
+                Some(l) if l.held_by(&self.me) => {
+                    self.ensure_newest(server).await?;
+                    if !lease::read(server).map(|l| l.held_by(&self.me)).unwrap_or(false) { bail!("Otra PC tiene el servidor ahora."); }
+                }
                 Some(l) if l.state == LeaseState::Released => {
                     self.tick_server(server).await;
                     if fresh(&snapshots::latest(server)) < l.required { bail!("La última versión del mundo no está en la PC de {}.", self.name()); }
@@ -3552,13 +3630,21 @@ async fn handle(inner: &Arc<Inner>, remote: &str, req: Req) -> Resp {
             match r { Ok((b, total)) => Resp::PackChunk { data: data_encoding::BASE64.encode(&b), total }, Err(_) => Resp::Err { msg: "No se pudo leer el resource pack.".into() } }
         }
         Req::StartRemote { server } => {
-            if !inner.is_member(&server, remote) { return Resp::Err { msg: "No es integrante del grupo.".into() }; }
+            match network::load_share(&server).member(remote) {
+                None => return Resp::Err { msg: "No es integrante del grupo.".into() },
+                Some(m) if !m.may("encender") => return Resp::Err { msg: "La administradora del servidor te quitó el permiso de iniciar y detener.".into() },
+                _ => {}
+            }
             let who = inner.with_state(&server, |s| s.infos.get(remote).map(|i| i.name.clone())).unwrap_or_else(|| "Otra PC".into());
             match inner.clone().start_here_for(&server, &who).await { Ok(m) => Resp::Text { text: m }, Err(e) => Resp::Err { msg: e.to_string() } }
         }
         Req::StopRemote { server } => {
             // Cualquier integrante puede encenderlo y detenerlo (detener guarda el mundo).
-            if network::load_share(&server).member(remote).is_none() { return Resp::Err { msg: "No sos parte de este grupo.".into() }; }
+            match network::load_share(&server).member(remote) {
+                None => return Resp::Err { msg: "No sos parte de este grupo.".into() },
+                Some(m) if !m.may("encender") => return Resp::Err { msg: "La administradora del servidor te quitó el permiso de iniciar y detener.".into() },
+                _ => {}
+            }
             if !lease::read(&server).map(|l| l.held_by(&inner.me)).unwrap_or(false) { return Resp::Err { msg: "Esta PC ya no aloja el servidor.".into() }; }
             if !inner.local.is_running(&server) { return Resp::Text { text: "Ya estaba apagado.".into() }; }
             let who = inner.with_state(&server, |s| s.infos.get(remote).map(|i| i.name.clone())).unwrap_or_else(|| "Otra PC".into());
@@ -3631,7 +3717,9 @@ async fn handle(inner: &Arc<Inner>, remote: &str, req: Req) -> Resp {
             // Ver la ficha: cualquier integrante. Cambiar algo: solo la propietaria.
             let view_only = matches!(op.get("kind").and_then(|k| k.as_str()), Some("detail") | Some("list"));
             if view_only { if share.member(remote).is_none() { return Resp::Err { msg: "No sos parte de este grupo.".into() }; } }
-            else if signed::owner_of(&share).as_deref() != Some(remote) { return Resp::Err { msg: "Solo la PC propietaria puede administrar a los jugadores.".into() }; }
+            // Cambiar algo: la administradora y los amigos con el permiso «jugadores» (lo tienen por
+            // defecto; la administradora puede quitarlo).
+            else if !share.member(remote).map(|m| m.may("jugadores")).unwrap_or(false) { return Resp::Err { msg: "La administradora del servidor te quitó el permiso de administrar jugadores.".into() }; }
             if !lease::read(&server).map(|l| l.held_by(&inner.me)).unwrap_or(false) { return Resp::Err { msg: "Esta PC ya no aloja el servidor.".into() }; }
             let who = inner.with_state(&server, |s| s.infos.get(remote).map(|i| i.name.clone())).unwrap_or_else(|| "La propietaria".into());
             let l = inner.local.clone();
@@ -3983,7 +4071,7 @@ impl ProtocolHandler for JoinH {
                         let name: String = req.name.trim().chars().take(32).collect();
                         let role = if inv.role == "coanfitrion" && has_copy(&sid) { "coanfitrion" } else { "jugador" };
                         s.members.retain(|m| m.node_id != remote);
-                        s.members.push(Member { node_id: remote.clone(), name: if name.is_empty() { "Amigo".into() } else { name.clone() }, joined_at: chrono::Local::now().to_rfc3339(), role: role.into() });
+                        s.members.push(Member { node_id: remote.clone(), name: if name.is_empty() { "Amigo".into() } else { name.clone() }, joined_at: chrono::Local::now().to_rfc3339(), role: role.into(), deny: vec![] });
                         // Cada invitación sirve para una sola PC.
                         s.invites.retain(|i| i.secret != req.secret);
                         let _ = inner.commit(&sid, &mut s);
@@ -4020,7 +4108,7 @@ mod sync_sources {
     use super::*;
     use host939_core::network::Member;
 
-    fn member(id: &str, role: &str) -> Member { Member { node_id: id.into(), name: id.into(), joined_at: "t".into(), role: role.into() } }
+    fn member(id: &str, role: &str) -> Member { Member { node_id: id.into(), name: id.into(), joined_at: "t".into(), role: role.into(), deny: vec![] } }
     fn lease_at(epoch: u64, host: &str) -> Lease {
         Lease { epoch, host: host.into(), host_name: "h".into(), state: LeaseState::Hosting, since: "t".into(), required: (0, 0), kind: LeaseKind::Handover, issuer: host.into(), prev: None, votes: vec![], sig: None }
     }

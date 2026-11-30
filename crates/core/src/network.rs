@@ -14,13 +14,27 @@ pub struct Member {
     /// "coanfitrion" (guarda una copia y puede hostear) o "jugador" (solo juega).
     #[serde(default = "default_role")]
     pub role: String,
+    /// Permisos que la propietaria le quitó (por defecto, ninguno: un amigo invitado puede hacer
+    /// todo lo habitual). Vacío no se escribe, así las listas firmadas anteriores siguen iguales.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
 }
+
+/// Permisos de un amigo invitado (la propietaria los tiene todos y además lo exclusivo: borrar
+/// el servidor, invitar y quitar integrantes, cambiar permisos, pasar la propiedad).
+pub const PERMS: [(&str, &str); 3] = [
+    ("encender", "Iniciar y detener el servidor"),
+    ("jugadores", "Administrar jugadores e inventarios"),
+    ("ajustes", "Cambiar ajustes, mods y archivos"),
+];
 
 fn default_role() -> String { "jugador".into() }
 fn yes() -> bool { true }
 
 impl Member {
     pub fn can_host(&self) -> bool { self.role == "coanfitrion" || self.role == "propietario" }
+    /// ¿Puede hacer esto? La propietaria siempre; un amigo, salvo que se lo hayan quitado.
+    pub fn may(&self, perm: &str) -> bool { self.role == "propietario" || !self.deny.iter().any(|d| d == perm) }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,7 +221,7 @@ mod op_tests {
     use super::*;
     fn share(init: bool) -> ShareConfig {
         let mut s = ShareConfig { enabled: true, mc_ops_init: init, ..Default::default() };
-        s.members.push(Member { node_id: "b".into(), name: "B".into(), role: "coanfitrion".into(), joined_at: String::new() });
+        s.members.push(Member { node_id: "b".into(), name: "B".into(), role: "coanfitrion".into(), joined_at: String::new(), deny: vec![] });
         s.mc_ops.push(McOp { node_id: "b".into(), mc_name: "Bjug".into() });
         s.mc_ops.push(McOp { node_id: "ya-no-esta".into(), mc_name: "Viejo".into() });
         s.mc_ops_base.push("Duena".into());

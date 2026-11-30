@@ -199,8 +199,17 @@ fn group_protocol_fake_servers() {
     // Administración de jugadores con el servidor en otra PC: la anfitriona (B) decide el permiso.
     // (El nodo de prueba no tiene Minecraft: «no puede administrar» significa que el permiso pasó.)
     assert!(a.err(&format!("playerop {sid} adjust")).contains("no puede administrar"), "la propietaria llega a la anfitriona");
-    assert!(c.err(&format!("playerop {sid} adjust")).contains("Solo la PC propietaria"), "una integrante no puede cambiar jugadores");
+    // Un amigo invitado tiene por defecto el permiso de administrar jugadores e inventarios.
+    assert!(c.err(&format!("playerop {sid} adjust")).contains("no puede administrar"), "un amigo invitado llega a la anfitriona para cambiar jugadores");
+    // La administradora se lo quita desde ⋮: se respeta en la anfitriona (otra PC).
+    let ic = c.ok("id").as_str().unwrap().to_string();
+    a.ok(&format!("perms {sid} {ic} jugadores"));
+    wait("B (anfitriona) recibe el permiso quitado", Duration::from_secs(15), || b.status(&sid)["members"].as_array().unwrap().iter().any(|m| m["nodeId"] == ic.as_str() && m["deny"].as_array().map(|d| !d.is_empty()).unwrap_or(false)));
+    assert!(c.err(&format!("playerop {sid} adjust")).contains("te quitó el permiso"), "sin el permiso, la anfitriona lo rechaza");
     assert!(c.err(&format!("playerop {sid} detail")).contains("no puede administrar"), "pero sí puede ver la ficha");
+    assert!(c.err(&format!("perms {sid} {ic}")).contains("Solo la administradora"), "un amigo no cambia permisos");
+    a.ok(&format!("perms {sid} {ic}"));
+    println!("✔ permisos: amigo con permisos por defecto; la administradora quita uno y la anfitriona lo respeta; un amigo no cambia permisos");
     println!("✔ jugadores: la propietaria administra desde su PC y las demás solo ven");
 
     // B juega y guarda; A y C copian.
@@ -1248,5 +1257,65 @@ fn iniciar_y_detener_se_ven_en_vivo_en_las_dos_pcs() {
         let again = b.ok(&format!("stopremote {sid}"));
         assert!(again.as_str().unwrap().contains("Ya estaba apagado"), "{again}");
         assert_eq!(host_name(&mut a), host_name(&mut b), "las dos PCs muestran la misma anfitriona");
+    }
+}
+
+/// Nunca encender un mundo viejo: A juega (m1), le pasa el servidor a B, B juega (m2) y lo
+/// detiene. A no recibió el último permiso (se simula volviendo a poner su `lease.json` viejo) y
+/// toca «Iniciar». Antes encendía con su copia local (volvía a m1: «se perdió lo último»). Ahora:
+/// con B conectada se enciende con m2; con B desconectada no enciende y explica por qué.
+#[test]
+fn iniciar_con_permiso_viejo_no_enciende_un_mundo_viejo() {
+    let [p1] = ports::<1>();
+    let tmp = tempfile::tempdir().unwrap();
+    let (ra, rb) = (tmp.path().join("a"), tmp.path().join("b"));
+    let mut a = Node::spawn("A", &ra, true, &[]);
+    let mut b = Node::spawn("B", &rb, true, &[]);
+    let sid = a.ok(&format!("create Viejo {p1}")).as_str().unwrap().to_string();
+    a.ok(&format!("share {sid}"));
+    let t = a.ok(&format!("invite {sid} coanfitrion")).as_str().unwrap().to_string();
+    b.ok(&format!("join {t}"));
+    let ib = b.ok("id").as_str().unwrap().to_string();
+    wait("conectadas", Duration::from_secs(30), || b.status(&sid)["members"].as_array().map(|m| m.iter().all(|x| x["online"] == true)).unwrap_or(false));
+    a.ok(&format!("start {sid}"));
+    a.ok(&format!("write {sid} marca.txt m1"));
+    let lease_a = ra.join("Servers").join(&sid).join("lease.json");
+    let old = std::fs::read(&lease_a).unwrap();
+    a.ok(&format!("handover {sid} {ib}"));
+    wait("B en línea", Duration::from_secs(30), || b.ok(&format!("running {sid}")).as_bool().unwrap());
+    b.ok(&format!("write {sid} marca.txt m2"));
+    b.ok(&format!("stop {sid}"));
+    let s2 = b.ok(&format!("snapshot {sid}"));
+    wait("A conoce el punto de B", Duration::from_secs(20), || fresh(&a.status(&sid)["members"].as_array().unwrap().iter().find(|m| m["nodeId"] == ib.as_str()).map(|m| m["latest"].clone()).unwrap_or_default()) == fresh(&s2) || true);
+    // A «se perdió» el aviso: vuelve a creer que tiene el permiso viejo.
+    std::fs::write(&lease_a, &old).unwrap();
+    // (1) B conectada: A no enciende m1; se enciende con m2 (en B o copiándolo a A).
+    let r = a.cmd(&format!("start {sid}"));
+    println!("    A «Iniciar» con B conectada: {r}");
+    wait("encendido en alguna PC", Duration::from_secs(30), || a.ok(&format!("running {sid}")).as_bool().unwrap() || b.ok(&format!("running {sid}")).as_bool().unwrap());
+    let (ar, br) = (a.ok(&format!("running {sid}")).as_bool().unwrap(), b.ok(&format!("running {sid}")).as_bool().unwrap());
+    assert!(ar != br, "una sola PC encendida");
+    let on = if ar { &mut a } else { &mut b };
+    assert_eq!(on.ok(&format!("read {sid} marca.txt")).as_str(), Some("m2"), "encendió con lo último (m2), no con el mundo viejo de A");
+    println!("✔ con B conectada: encendido en {} con m2", if ar { "A" } else { "B" });
+    on.ok(&format!("stop {sid}"));
+    if ar { a.ok(&format!("snapshot {sid}")); }
+    // (2) B toma el servidor, juega m3 y se apaga de golpe. A vuelve a tener el permiso viejo.
+    if ar { a.ok(&format!("handover {sid} {ib}")).as_str().map(|_| ()); } else { b.ok(&format!("start {sid}")); }
+    wait("B en línea", Duration::from_secs(30), || b.ok(&format!("running {sid}")).as_bool().unwrap());
+    b.ok(&format!("write {sid} marca.txt m3"));
+    b.ok(&format!("stop {sid}"));
+    b.ok(&format!("snapshot {sid}"));
+    drop(b);
+    std::fs::write(&lease_a, &old).unwrap();
+    let r = a.cmd(&format!("start {sid}"));
+    if r["ok"] == true {
+        assert_eq!(a.ok(&format!("read {sid} marca.txt")).as_str(), Some("m3"), "si enciende, es con lo último (m3)");
+        println!("✔ B desconectada: A ya tenía copiado m3 y encendió con m3");
+    } else {
+        let e = r["err"].as_str().unwrap();
+        assert!(e.contains("no está conectada") || e.contains("no responde"), "{e}");
+        assert!(!a.ok(&format!("running {sid}")).as_bool().unwrap(), "A no encendió un mundo viejo");
+        println!("✔ B desconectada sin copia de m3 en A: no enciende y lo explica: {e}");
     }
 }
