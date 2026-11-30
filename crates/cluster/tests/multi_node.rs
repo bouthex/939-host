@@ -1206,3 +1206,47 @@ fn traspaso_de_propiedad_con_mensajes_perdidos() {
         println!("✔ lista firmada perdida: A la reenvía, B la adopta y A termina; siempre una sola propietaria");
     }
 }
+
+/// Estado en vivo entre dos PCs con los tiempos reales del producto (consulta cada 5 s): A inicia
+/// y B lo ve encendido en segundos sin tocar nada; B lo detiene desde su PC, se detiene una sola
+/// vez y las dos muestran lo mismo. Reproduce lo de la prueba real (B lo veía detenido hasta tocar
+/// «Actualizar»). Solo el aviso inmediato (`push_state` → `SyncNow`) y la nueva consulta cuando
+/// había otra en curso pueden pasar este tiempo.
+#[test]
+fn iniciar_y_detener_se_ven_en_vivo_en_las_dos_pcs() {
+    let [p1] = ports::<1>();
+    let tmp = tempfile::tempdir().unwrap();
+    let real = [("H939_REAL_TIMING", "1")];
+    let mut a = Node::spawn("A", &tmp.path().join("a"), true, &real);
+    // B pierde los primeros 2 avisos (como con una conexión por relay que corta): igual tiene que
+    // enterarse enseguida, por los reintentos.
+    let mut b = Node::spawn("B", &tmp.path().join("b"), true, &[("H939_REAL_TIMING", "1"), ("H939_TEST_LOSE_SYNCNOW", "2")]);
+    let sid = a.ok(&format!("create Vivo {p1}")).as_str().unwrap().to_string();
+    a.ok(&format!("share {sid}"));
+    let t = a.ok(&format!("invite {sid} coanfitrion")).as_str().unwrap().to_string();
+    b.ok(&format!("join {t}"));
+    let host_state = |n: &mut Node| n.status(&sid)["hostState"]["state"].as_str().unwrap_or("").to_string();
+    let host_name = |n: &mut Node| n.status(&sid)["hostState"]["hostName"].as_str().unwrap_or("").to_string();
+    wait("B conectada con A", Duration::from_secs(40), || b.status(&sid)["members"].as_array().map(|m| m.iter().all(|x| x["online"] == true)).unwrap_or(false));
+    let live = |s: &str| s == "running" || s == "ready";
+    for round in 0..2 {
+        // ── A inicia: B lo ve sin esperar la consulta periódica ──
+        a.ok(&format!("start {sid}"));
+        let t0 = Instant::now();
+        wait("B ve encendido", Duration::from_secs(3), || live(&host_state(&mut b)));
+        let took = t0.elapsed();
+        assert_eq!(host_name(&mut b), "A", "B ve a A como anfitriona");
+        println!("✔ vuelta {round}: B vio el servidor encendido en {:.1} s (la consulta periódica es cada 5 s)", took.as_secs_f32());
+        // ── B lo detiene desde su PC: lo detiene A, una sola vez, y las dos lo ven ──
+        let r = b.ok(&format!("stopremote {sid}"));
+        assert!(r.as_str().unwrap().contains("Deteniendo"), "{r}");
+        let t1 = Instant::now();
+        wait("A lo detuvo", Duration::from_secs(4), || a.status(&sid)["hostState"]["state"] == "stopped");
+        wait("B lo ve detenido", Duration::from_secs(4), || host_state(&mut b) == "stopped");
+        println!("✔ vuelta {round}: detenido desde B; las dos lo ven detenido en {:.1} s", t1.elapsed().as_secs_f32());
+        // Una segunda orden de detener no hace nada (no hay operaciones fantasma).
+        let again = b.ok(&format!("stopremote {sid}"));
+        assert!(again.as_str().unwrap().contains("Ya estaba apagado"), "{again}");
+        assert_eq!(host_name(&mut a), host_name(&mut b), "las dos PCs muestran la misma anfitriona");
+    }
+}

@@ -221,6 +221,12 @@ impl Req {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
+    /// Orden de los informes de una PC: arranque de 939 Host (al azar) y número creciente. Un
+    /// informe más viejo que el último recibido de esa misma PC se descarta (nunca pisa uno nuevo).
+    #[serde(default)]
+    pub boot: u64,
+    #[serde(default)]
+    pub seq: u64,
     pub node: String,
     pub name: String,
     #[serde(default)]
@@ -417,6 +423,8 @@ struct SrvState {
     direct: HashMap<String, bool>,
     /// PCs con una consulta en curso (no se les manda otra hasta que respondan o venza).
     inflight: HashSet<String>,
+    /// PCs a las que hay que volver a preguntar apenas responda la consulta en curso.
+    repoll: HashSet<String>,
     /// Respuestas recibidas que todavía no se procesaron (permiso, grupo, nombres).
     inbox: Vec<(String, Info)>,
     /// Permisos rechazados por firma, autoridad o encadenamiento (para diagnóstico y pruebas).
@@ -1762,9 +1770,19 @@ impl GroupNode {
         if !share.enabled || !lease::read(server).map(|l| l.held_by(&self.inner.me)).unwrap_or(false) { return; }
         let now = self.inner.state_of(server);
         if !self.inner.with_state(server, |s| if s.pushed.as_ref() == Some(&now) { false } else { s.pushed = Some(now.clone()); true }) { return; }
+        let now = now.clone();
         for m in share.members.iter().filter(|m| m.node_id != self.inner.me) {
-            let (inner, node, srv) = (self.inner.clone(), m.node_id.clone(), server.to_string());
-            tokio::spawn(async move { let _ = inner.rpc_timeout(&node, &Req::SyncNow { server: srv }, Duration::from_secs(3)).await; });
+            let (inner, node, srv, now) = (self.inner.clone(), m.node_id.clone(), server.to_string(), now.clone());
+            // Con conexión lenta o por relay, un aviso puede perderse: se reintenta (a los 0; 0,5;
+            // 1,5; 3,5 y 7,5 s) hasta que llegue o hasta que el estado cambie otra vez (el aviso
+            // nuevo lo reemplaza).
+            tokio::spawn(async move {
+                for wait in [0u64, 500, 1000, 2000, 4000] {
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                    if inner.with_state(&srv, |s| s.pushed.as_ref() != Some(&now)) { return; }
+                    if matches!(inner.rpc_timeout(&node, &Req::SyncNow { server: srv.clone() }, Duration::from_secs(5)).await, Ok(Resp::Ok)) { return; }
+                }
+            });
         }
     }
 
@@ -2468,6 +2486,8 @@ impl Inner {
     }
 
     fn my_info(&self, server: &str, requester: &str) -> Info {
+        // El estado se toma después del número de orden: un informe con número mayor nunca
+        // describe un momento anterior.
         let share = network::load_share(server);
         let copy = has_copy(server);
         let trusted = requester == self.me || share.member(requester).map(|m| m.can_host()).unwrap_or(false);
@@ -2476,6 +2496,7 @@ impl Inner {
             share.members.iter().filter(|m| m.node_id != requester).filter_map(|m| p.get(&m.node_id).map(|a| host939_p2p::shareable(a, self.relays))).collect()
         } else { vec![] };
         let base = Info {
+            boot: *INFO_BOOT, seq: INFO_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
             node: self.me.clone(), name: self.name(), symbol: self.symbol(), lease: lease::read(server),
             latest: None, has_copy: false, running: self.local.is_running(server), can_host: false, score: 0,
             share_rev: rev(&share).unwrap_or(0), owner: signed::owner_of(&share).unwrap_or_default(), addr: None, peers: vec![], pending_mods: vec![],
@@ -2851,18 +2872,26 @@ impl Inner {
         let mut handles = vec![];
         for m in &others {
             let node = m.node_id.clone();
-            if !self.with_state(server, |s| s.inflight.insert(node.clone())) { continue; }
+            // Ya hay una consulta en curso a esa PC: su respuesta puede ser de antes del cambio que
+            // provocó esta vuelta, así que se pide otra apenas llegue (antes se esperaba a la
+            // siguiente vuelta, y la otra PC veía el estado viejo).
+            if !self.with_state(server, |s| s.inflight.insert(node.clone()) || { s.repoll.insert(node.clone()); false }) { continue; }
             let me = self.clone();
             let srv = server.to_string();
             handles.push(tokio::spawn(async move {
+                let mut again = false;
+                loop {
+                let mut repoll = false;
                 let t0 = Instant::now();
                 let r = me.rpc_timeout(&node, &Req::Info { server: srv.clone() }, Duration::from_secs(4)).await;
                 let rtt = t0.elapsed().as_millis().min(60_000) as u32;
                 let direct = me.conns.lock().await.get(&(node.clone(), ALPN_CTRL)).filter(|c| c.close_reason().is_none())
                     .and_then(|c| c.paths().iter().find(|p| p.is_selected()).map(|p| !p.is_relay()));
+                { let node = node.clone();
                 me.with_state(&srv, |s| {
                     if let Some(d) = direct { s.direct.insert(node.clone(), d); }
                     s.inflight.remove(&node);
+                    if s.repoll.remove(&node) { repoll = true; }
                     let q = s.net.entry(node.clone()).or_default();
                     q.push_back(matches!(r, Ok(Resp::Info(_))).then_some(rtt));
                     while q.len() > 36 { q.pop_front(); }
@@ -2870,8 +2899,11 @@ impl Inner {
                         Ok(Resp::Info(info)) => {
                             s.last_ok.insert(node.clone(), Instant::now());
                             s.left.remove(&node);
-                            s.inbox.push((node.clone(), info.clone()));
-                            s.infos.insert(node, info);
+                            // Un informe viejo (llegó tarde) no pisa uno más nuevo.
+                            if info_newer(s.infos.get(&node), &info) {
+                                s.inbox.push((node.clone(), info.clone()));
+                                s.infos.insert(node.clone(), info);
+                            }
                         }
                         other => {
                             debug(&format!("{} sin respuesta de {}: {:?}", me.name(), &node[..4], other.as_ref().err()));
@@ -2879,24 +2911,17 @@ impl Inner {
                             if s.last_ok.get(&node).map(|t| t.elapsed() < me.timing.poll * 2).unwrap_or(false) { *s.drops.entry(node).or_default() += 1; }
                         }
                     }
-                });
+                }); }
+                if !repoll { break; }
+                // Hubo un cambio mientras se esperaba: se vuelve a preguntar ya.
+                again = true;
+                me.with_state(&srv, |s| { s.inflight.insert(node.clone()); });
+                }
+                if again { me.local.changed(&srv); }
             }));
         }
         // Se espera un momento a las respuestas rápidas; las lentas siguen y se procesan después.
         let _ = tokio::time::timeout(self.timing.poll * 2, futures_util::future::join_all(handles)).await;
-        // Nombres al día: si una PC entró sin nombre («Amigo») o lo cambió después, la propietaria
-        // actualiza el grupo firmado; así todas las PCs (también las jugadoras, que no consultan a
-        // las demás) ven el nombre real.
-        if signed::owner_of(&share).as_deref() == Some(self.me.as_str()) {
-            let names: Vec<(String, String)> = self.with_state(server, |s| s.infos.iter().map(|(n, i)| (n.clone(), i.name.trim().chars().take(32).collect::<String>())).collect());
-            let mut s2 = network::load_share(server);
-            let mut changed = false;
-            for (n, name) in names {
-                if name.is_empty() { continue; }
-                if let Some(m) = s2.members.iter_mut().find(|m| m.node_id == n && m.name != name) { m.name = name; changed = true; }
-            }
-            if changed && self.commit(server, &mut s2).is_ok() { self.local.changed(server); }
-        }
         // Si cambió lo que se ve de otra PC (estado del servidor, jugadores, quién aloja), la
         // interfaz se actualiza ahora, sin esperar a que la persona cambie de pantalla.
         let now_seen = self.with_state(server, |s| s.infos.iter().map(|(n, i)| (n.clone(), seen_key(i))).collect::<HashMap<_, _>>());
@@ -3473,6 +3498,13 @@ async fn handle(inner: &Arc<Inner>, remote: &str, req: Req) -> Resp {
             Resp::Vote { agree, sig }
         }
         Req::SyncNow { server } => {
+            // Prueba: se pierden los primeros N avisos (red lenta o relay que corta).
+            #[cfg(feature = "pruebas")]
+            {
+                static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n: u64 = std::env::var("H939_TEST_LOSE_SYNCNOW").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                if LOST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < n { return Resp::Err { msg: "perdido (prueba)".into() }; }
+            }
             if !inner.sync_now_limit.lock().unwrap().allow(remote) { return Resp::Ok; }
             let inner2 = inner.clone();
             tokio::spawn(async move { inner2.tick_server(&server).await; });
@@ -3734,6 +3766,14 @@ const CTRL_PER_MIN: usize = 600;
 /// Cuánto se espera la respuesta de una conexión guardada antes de darla por vieja (ver `serve_ctrl`).
 const PROBE_WAIT: Duration = Duration::from_millis(1000);
 
+static INFO_BOOT: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| { let mut b = [0u8; 8]; let _ = getrandom::getrandom(&mut b); u64::from_le_bytes(b) | 1 });
+static INFO_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// ¿`new` es más reciente que `old` (de la misma PC)? Otro arranque de 939 Host siempre lo es.
+fn info_newer(old: Option<&Info>, new: &Info) -> bool {
+    match old { Some(o) if o.boot == new.boot && new.boot != 0 => new.seq > o.seq, _ => true }
+}
+
 struct RateLimit { per_node: usize, total: usize, hits: HashMap<String, Vec<Instant>>, all: Vec<Instant> }
 impl RateLimit {
     fn new(per_node: usize, total: usize) -> Self { RateLimit { per_node, total, hits: HashMap::new(), all: vec![] } }
@@ -3823,8 +3863,18 @@ impl ProtocolHandler for McH {
                     tokio::join!(up, down);
                 } else {
                     let name = server_name(&server);
-                    let msg = if mine { "Iniciando en la nueva PC… volvé a entrar en unos segundos." } else { "Esta PC ya no es la anfitriona; reintentá." };
-                    let _ = moving::respond(tokio::io::join(recv, send), &name, msg).await;
+                    // El mensaje dice lo que pasa de verdad en esta PC: antes decía «iniciando en la
+                    // nueva PC» también cuando el servidor se había detenido a propósito.
+                    let msg = if !mine { "Esta PC ya no es la anfitriona; reintentá en unos segundos.".to_string() } else {
+                        match inner.state_of(&server).0.as_str() {
+                            "starting" | "preparing" | "restarting" => "Iniciando… volvé a entrar en unos segundos.".into(),
+                            "saving" => "Se está guardando y deteniendo.".into(),
+                            "transferring" => "Se está pasando a otra PC… volvé a entrar en unos segundos.".into(),
+                            "error" => "El servidor se detuvo por un error. Encendelo de nuevo en 939 Host.".into(),
+                            _ => "El servidor está apagado. Cualquiera del grupo puede encenderlo en 939 Host.".into(),
+                        }
+                    };
+                    let _ = moving::respond(tokio::io::join(recv, send), &name, &msg).await;
                 }
             });
         }

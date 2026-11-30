@@ -8,7 +8,6 @@
 //!   PC; sirve para probar el protocolo (traspaso, caída, aislamiento, sincronización, ruteo) rápido.
 
 use host939_cluster::{GroupNode, LocalHost, Timing};
-use host939_core::events::NoEvents;
 use host939_core::hardware::Probe;
 use host939_core::model::{CreateServerInput, Loader, RunStatus};
 use host939_core::process::Manager;
@@ -28,6 +27,22 @@ struct Local {
     /// Servidores simulados detenidos sin punto posterior (como `Runtime::exited_unsaved`).
     exited: Mutex<std::collections::HashSet<String>>,
     rt: tokio::runtime::Handle,
+    /// Como la app: cada cambio de estado del servidor se avisa enseguida a las demás PCs.
+    push: Arc<std::sync::OnceLock<GroupNode>>,
+}
+
+impl Local {
+    fn notify(&self, server: &str) { notify(&self.push, &self.rt, server); }
+}
+fn notify(push: &std::sync::OnceLock<GroupNode>, rt: &tokio::runtime::Handle, server: &str) {
+    if let Some(n) = push.get() { let (n, s) = (n.clone(), server.to_string()); rt.spawn(async move { n.push_state(&s) }); }
+}
+/// Eventos del núcleo, como en la app (`TauriEvents::server_changed` → `push_state`).
+struct PushEvents(Arc<std::sync::OnceLock<GroupNode>>, tokio::runtime::Handle);
+impl host939_core::events::Events for PushEvents {
+    fn server_changed(&self, id: &str) { notify(&self.0, &self.1, id); }
+    fn console_line(&self, _: &str, _: &str) {}
+    fn install_progress(&self, _: &host939_core::events::InstallProgress) {}
 }
 
 fn say(tag: &str, s: &str) {
@@ -73,6 +88,7 @@ impl LocalHost for Local {
                 }
             });
             self.fakes.lock().unwrap().insert(server.to_string(), task);
+            self.notify(server);
             return Ok(());
         }
         self.mgr.start(&self.probe, &cfg).map_err(|e| e.message)?;
@@ -92,6 +108,7 @@ impl LocalHost for Local {
         if self.fake {
             if let Some(t) = self.fakes.lock().unwrap().remove(server) { t.abort(); self.exited.lock().unwrap().insert(server.to_string()); host939_core::process::clear_running(server); }
             std::thread::sleep(Duration::from_millis(100));
+            self.notify(server);
             return Ok(());
         }
         if !self.mgr.runtime(server).lock().unwrap().is_active() { return Ok(()); }
@@ -260,7 +277,8 @@ async fn main() {
     }
     let node_id = identity::load_or_create_node().expect("identidad");
     let secret = identity::node_secret().unwrap();
-    let local = Arc::new(Local { mgr: Manager::new(Arc::new(NoEvents)), probe: Probe::new(), fake, name: name.clone(), fakes: Default::default(), exited: Default::default(), rt: tokio::runtime::Handle::current() });
+    let push: Arc<std::sync::OnceLock<GroupNode>> = Default::default();
+    let local = Arc::new(Local { push: push.clone(), mgr: Manager::new(Arc::new(PushEvents(push.clone(), tokio::runtime::Handle::current()))), probe: Probe::new(), fake, name: name.clone(), fakes: Default::default(), exited: Default::default(), rt: tokio::runtime::Handle::current() });
     // H939_FAST acelera los tiempos para las pruebas; H939_REAL_TIMING usa los del producto (para
     // medir consumo en reposo).
     let timing = if std::env::var("H939_FAST").is_ok() && std::env::var("H939_REAL_TIMING").is_err() {
@@ -271,6 +289,7 @@ async fn main() {
     let relays = if std::env::args().any(|a| a == "--private") { host939_p2p::Relays::Private }
         else if std::env::args().any(|a| a == "--relays") { host939_p2p::Relays::PublicFallback } else { host939_p2p::Relays::Disabled };
     let node = GroupNode::start(secret, &name, relays, local.clone(), timing).await.expect("nodo");
+    let _ = push.set(node.clone());
     assert_eq!(node.id(), node_id.node_id);
     say("##", &format!("listo {}", node.id()));
 
