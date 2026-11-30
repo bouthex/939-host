@@ -223,19 +223,7 @@ tabDraw.summary = async (el) => {
             : v.reach === 'fail' ? `<span class="chk bad" title="${esc(v.reachError || '')}">No atiende conexiones</span>`
             : '<span class="chk wait">Comprobando que reciba jugadores…</span>'}</div>
           <div class="kv"><span class="k">Para entrar hace falta</span><span class="stack" style="gap:6px;align-items:flex-end"><span class="ta-r">Minecraft <b>${esc(c.mcVersion)}</b>${c.loader === 'vanilla' ? ' sin mods' : ` con ${loaderName(c.loader)}${v.modsCount ? ` y los mismos ${v.modsCount} mods` : ' (el servidor no tiene mods)'}`}</span>${profileButton(c, v)}</span></div>
-          <div class="addr-sec">Integrantes de 939 Host</div>
-          ${gg ? (() => {
-            const others = gg.members.filter((m) => !m.isMe);
-            const on = others.filter((m) => m.online);
-            const paths = [...new Set(on.map((m) => m.path).filter(Boolean))].join(' · ');
-            return `<div class="kv"><span class="k">Dirección del grupo</span><span class="stack" style="gap:2px;align-items:flex-end"><span class="row" style="gap:6px">${state.share.routePort ? `<span class="mono">127.0.0.1:${state.share.routePort}</span><button class="btn s icon ghost" data-a="copy" data-text="127.0.0.1:${state.share.routePort}" data-msg="Dirección copiada" aria-label="Copiar">${icon('copy', 14)}</button>` : ''}</span><span class="chk ${on.length ? 'ok' : others.length ? 'bad' : ''}">${others.length ? `${on.length} de ${others.length} PCs conectadas${paths ? ` · ${esc(paths)}` : ''}` : 'Nadie más en el grupo'}</span></span></div>`;
-          })() : `<div class="kv"><span class="k">Desde otras casas</span><button class="btn s ghost" data-a="tab" data-v="group">Invitar con un código${icon('chev', 14)}</button></div>`}
-          ${aliasRow(c.id)}
-          <div class="addr-sec">Jugadores sin 939 Host</div>
-          ${publicRow(c.id)}
-          ${lanRow(c)}
-          <div class="addr-sec">En esta PC</div>
-          <div class="kv"><span class="k">Minecraft en esta PC</span><span class="row" style="gap:6px"><span class="mono">localhost:${c.port}</span><button class="btn s icon ghost" data-a="copy" data-text="localhost:${c.port}" data-msg="Dirección copiada" aria-label="Copiar">${icon('copy', 14)}</button></span></div></div>${copyAllBtn(c)}</div>
+          ${addrList(c)}</div>${copyAllBtn(c)}</div>
         <div class="card pad stack"><h2>Identidad del servidor</h2>
           <p class="sm t2" style="margin:0">Identifica a este servidor en todas las PCs del grupo. No depende de la IP: sigue siendo el mismo aunque cambie la PC anfitriona.</p>
           <div class="addr"><span>${esc(c.identity.accessCode)}</span><button class="btn s" data-a="copy" data-text="${esc(c.identity.accessCode)}">${icon('copy', 14)}Copiar</button></div></div>
@@ -361,7 +349,9 @@ A['del-backup'] = async (el) => {
 };
 
 /* ───────── Grupo ───────── */
-const ROLE = { propietario: 'Propietario', coanfitrion: 'Coanfitrión', jugador: 'Jugador' };
+// Lo que ve la persona: administradora (responsable del servidor) y amigos. «Puede alojar» es un
+// detalle del amigo (guarda una copia y puede ser la PC que lo ejecuta).
+const ROLE = { propietario: 'Administrador', coanfitrion: 'Amigo · puede alojar', jugador: 'Amigo' };
 tabDraw.group = async (el) => {
   const st = await invoke('share_status', { id: state.params.id });
   state.share = st;
@@ -407,16 +397,15 @@ tabDraw.group = async (el) => {
         <div class="card"><div class="card-head"><h2>PCs del grupo</h2><span class="sm t3">${online} de ${g.members.length} conectadas</span></div><div class="list">
           ${g.members.map((m) => {
             const iOwn = g.members.find((x) => x.isMe)?.role === 'propietario';
-            const acts = [
-              iOwn && m.role !== 'propietario' ? `<button class="btn s ghost" data-a="member-op" data-node="${esc(m.nodeId)}" data-name="${esc(m.name)}" data-op="${esc(m.mcOp || '')}">${m.mcOp ? 'Quitar OP' : 'Dar OP'}</button>` : '',
-              iOwn && !m.isMe && m.role !== 'propietario' ? `<button class="btn s ghost" data-a="member-transfer" data-node="${esc(m.nodeId)}" data-name="${esc(m.name)}">Hacer propietaria</button>` : '',
-              iOwn && !m.isMe && m.role !== 'propietario' && !m.isHost ? `<button class="btn s ghost" data-a="member-remove" data-node="${esc(m.nodeId)}" data-tone="halt">Quitar</button>` : '',
-            ].join('');
+            // Acciones secundarias de cada amigo en ⋮ (solo la administradora).
+            const acts = '';
+            const more = iOwn && !m.isMe && m.role !== 'propietario' ? `<button class="btn s icon ghost" data-a="member-menu" data-node="${esc(m.nodeId)}" aria-label="Opciones de ${esc(m.name)}" title="Permisos y opciones">${icon('kebab', 16)}</button>` : '';
+            const off = (m.deny || []).length;
             return `<div class="li member">${pcAvatar(m.symbol, 32, m.isHost ? 'inv' : '', m.avatar)}<div class="grow" style="min-width:0">
-              <div class="row wrap" style="gap:6px 8px"><b class="member-name" title="${esc(m.name)}">${esc(m.name || 'PC sin nombre')}</b>${m.isMe ? '<span class="sm t3">(vos)</span>' : ''}${m.isHost ? '<span class="chip s fill">Anfitrión</span>' : ''}<span class="chip s">${ROLE[m.role] || esc(m.role)}</span>${m.mcOp ? `<span class="chip s" title="OP en Minecraft concedido por la propietaria">OP · ${esc(m.mcOp)}</span>` : ''}</div>
+              <div class="row wrap" style="gap:6px 8px"><b class="member-name" title="${esc(m.name)}">${esc(m.name || 'PC sin nombre')}</b>${m.isMe ? '<span class="sm t3">(vos)</span>' : ''}${m.isHost ? '<span class="chip s fill">Anfitrión</span>' : ''}<span class="chip s">${ROLE[m.role] || esc(m.role)}</span>${off ? `<span class="chip s" title="Permisos quitados por la administradora">${off === 1 ? '1 permiso quitado' : `${off} permisos quitados`}</span>` : ''}${m.mcOp ? `<span class="chip s" title="OP en Minecraft concedido por la propietaria">OP · ${esc(m.mcOp)}</span>` : ''}</div>
               <div class="sm t3">${m.online ? `${SHAPES.dot.replace('class="dot"', 'class="dot" style="display:inline-block;width:6px;height:6px;margin-right:4px"')}Conectada${m.path ? ` · ${m.path === 'relay' ? 'por relay' : 'directa'}${m.rttMs != null ? ` · ${m.rttMs} ms` : ''}` : ''}` : 'Desconectada'}${m.canHost ? ` · estado ${esc(ago(m.latestAt))}` : ''}</div>
               ${acts ? `<div class="row wrap member-acts">${acts}</div>` : ''}</div>
-            ${m.isMe ? `<button class="btn s icon ghost" data-a="identity" title="Cambiar el nombre de esta PC" aria-label="Cambiar el nombre de esta PC">${icon('edit', 15)}</button>` : ''}</div>`;
+            ${m.isMe ? `<button class="btn s icon ghost" data-a="identity" title="Cambiar el nombre de esta PC" aria-label="Cambiar el nombre de esta PC">${icon('edit', 15)}</button>` : more}</div>`;
           }).join('')}</div>
           ${g.members.find((x) => x.isMe)?.role !== 'propietario' ? `<div class="spread" style="margin:12px 20px 16px"><span class="sm t2">Si salís, esta PC deja de participar y la propietaria te quita de la lista.</span><button class="btn s" data-a="group-leave" data-tone="halt">Salir del grupo</button></div>` : '<p class="sm t2" style="margin:12px 20px 16px">Los cambios del grupo los firma esta PC (propietaria): ninguna otra puede agregarse, quitar a otras ni declararse propietaria. Para irte, primero pasá la propiedad.</p>'}</div>
         <div class="card pad stack"><h2>Invitar</h2>${inviteBtns}
@@ -514,6 +503,32 @@ main.addEventListener('change', async (e) => {
   drawTab();
 });
 A['invite-revoke'] = async (el) => { try { await invoke('invite_revoke', { id: state.params.id, secret: el.dataset.secret }); toast('Invitación revocada'); } catch (e) { fail(e); } drawTab(); };
+const PERMS = [['encender', 'Iniciar y detener el servidor'], ['jugadores', 'Administrar jugadores e inventarios'], ['ajustes', 'Cambiar ajustes, mods y archivos']];
+A['member-menu'] = async (el) => {
+  const g = state.share?.group; const m = g?.members.find((x) => x.nodeId === el.dataset.node); if (!m) return;
+  const deny = new Set(m.deny || []);
+  const r = await dialog({ title: m.name, confirm: 'Guardar permisos',
+    body: `<div class="row" style="gap:12px;margin-bottom:10px">${pcAvatar(m.symbol, 40, '', m.avatar)}<div><div class="sm">${ROLE[m.role] || ''}</div><div class="xs t3">${m.online ? 'Conectado' : 'Desconectado'}${m.mcOp ? ` · OP en Minecraft (${esc(m.mcOp)})` : ''}</div></div></div>
+      <div class="stack" style="gap:8px">${PERMS.map(([k, l]) => `<label class="switch"><div class="grow"><b>${l}</b></div><input type="checkbox" data-perm="${k}" ${deny.has(k) ? '' : 'checked'}></label>`).join('')}</div>
+      <p class="xs t3">Lo exclusivo de la administración (borrar el servidor, invitar o quitar personas, cambiar permisos, pasar la administración) no se puede dar.</p>
+      <div class="row wrap" style="gap:6px;margin-top:10px">
+        <button class="btn s ghost" data-mm="op">${m.mcOp ? 'Quitar OP en Minecraft' : 'Dar OP en Minecraft'}</button>
+        <button class="btn s ghost" data-mm="transfer">Hacerlo administrador…</button>
+        ${m.isHost ? '' : `<button class="btn s ghost" data-mm="remove" data-tone="halt">Quitar del servidor…</button>`}</div>`,
+    onMount: (d) => {
+      d.querySelectorAll('[data-perm]').forEach((c) => c.addEventListener('change', () => { if (c.checked) deny.delete(c.dataset.perm); else deny.add(c.dataset.perm); }));
+      d.querySelectorAll('[data-mm]').forEach((b) => b.addEventListener('click', () => {
+        d.querySelector('[data-dv="__cancel"]')?.click();
+        const fake = { dataset: { node: m.nodeId, name: m.name, op: m.mcOp || '' } };
+        setTimeout(() => A[{ op: 'member-op', transfer: 'member-transfer', remove: 'member-remove' }[b.dataset.mm]](fake), 50);
+      }));
+    } });
+  if (!r) return;
+  const before = [...(m.deny || [])].sort().join(','), after = [...deny].sort().join(',');
+  if (before === after) return;
+  try { await invoke('group_member_perms', { id: state.params.id, node: m.nodeId, deny: [...deny] }); toast(`Permisos de ${m.name} guardados`); } catch (e) { fail(e); }
+  drawTab();
+};
 A['member-transfer'] = async (el) => {
   const id = state.server.config.id;
   if (!(await dialog({ title: `Pasar la propiedad a ${el.dataset.name}`, confirm: 'Pasar la propiedad', danger: true,
@@ -780,6 +795,28 @@ function connLines(c) {
 }
 function copyAllBtn(c) {
   return `<button class="btn s ghost" style="align-self:flex-start" data-a="copy" data-text="${esc(connLines(c).join('\n'))}" data-msg="Direcciones copiadas">${icon('copy', 14)}Copiar todas las direcciones</button>`;
+}
+/* Direcciones: cuatro datos simples, cada uno con su ícono, su valor y copiar. Lo que no está
+   disponible dice por qué en pocas palabras. Nada figura como accesible desde Internet sin haberlo
+   comprobado desde otra PC. */
+function addrList(c) {
+  loadExt(c.id);
+  const x = EXT[c.id]?.v;
+  const al = state.aliases?.items.find((i) => i.id === c.id && i.inHosts && i.listening)?.address;
+  const cp = (t, what) => `<button class="btn s icon ghost" data-a="copy" data-text="${esc(t)}" data-msg="${what} copiada" aria-label="Copiar">${icon('copy', 14)}</button>`;
+  const row = (ic, label, value, why, copyMsg = 'Dirección') => `<div class="addr-row"><span class="addr-ic">${icon(ic, 16)}</span><div class="grow" style="min-width:0"><div class="xs t3">${label}</div>${value ? `<div class="mono addr-v">${esc(value)}</div>` : `<div class="sm t2">${why}</div>`}</div>${value ? cp(value, copyMsg) : ''}</div>`;
+  const lan = !x ? null : x.lanIp && x.lanAccess ? `${x.lanIp}:${x.gamePort}` : null;
+  const lanWhy = !x ? 'Buscando…' : !x.lanIp ? 'No se pudo saber (¿sin red?).' : `Apagado: activá «Permitir conexiones de mi red local» en Ajustes.`;
+  const pubAddr = x && x.allowed === true && x.bestVerified ? (x.publicName || x.best) : null;
+  const pubIp = pubAddr ? pubAddr.replace(/:\d+$/, '').replace(/^\[|\]$/g, '') : null;
+  const pubWhy = !x ? 'Buscando…' : x.allowed === false ? 'Cerrado: solo se entra con 939 Host.' : x.allowed !== true ? 'Sin abrir: los amigos entran con 939 Host.' : (x.entrances?.length ? 'Todavía no se comprobó desde Internet (puede ser CGNAT o el router).' : 'Ninguna PC es entrada todavía.');
+  const friends = al || (state.share?.enabled && state.share.routePort ? `127.0.0.1:${state.share.routePort}` : null);
+  return `<div class="addr-list">
+    ${row('pc', 'IP de tu red local', lan, lanWhy, 'IP')}
+    ${row('globe', 'IP pública', pubIp, pubWhy, 'IP')}
+    ${row('friends', 'Dirección para tus amigos', friends, 'Compartí el servidor e invitá a tus amigos.')}${pubAddr && friends ? `<div class="xs t3" style="margin:-4px 0 4px 38px">Amigos sin 939 Host: <span class="mono">${esc(pubAddr)}</span> ${cp(pubAddr, 'Dirección')}</div>` : ''}
+    ${row('key', 'Puerto del servidor', String(c.port), '', 'Puerto')}
+    <div class="row" style="gap:8px;margin-top:6px">${copyAllBtn(c)}<button class="btn s ghost" data-a="ext-open" data-id="${esc(c.id)}">${icon('settings', 14)}Jugadores sin 939 Host</button></div></div>`;
 }
 function publicRow(id) {
   loadExt(id);

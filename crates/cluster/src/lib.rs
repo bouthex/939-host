@@ -2831,8 +2831,13 @@ impl Inner {
             for chunk in missing.chunks(128) {
                 if total > 256 { self.local.op(server, &title, &format!("{} de {} bloques del mundo", got, total), Some(got as f64 / total as f64)); }
                 got += chunk.len();
-                let (mut send, mut recv) = c.open_bi().await?;
-                wire::write_msg(&mut send, &SyncReq::Blobs { server: server.into(), hashes: chunk.to_vec() }).await?;
+                // Con la conexión medio caída, abrir el canal o mandar el pedido podía quedar
+                // esperando para siempre (y el aviso «Sincronizando» no se cerraba nunca).
+                let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(30), async {
+                    let (mut send, recv) = c.open_bi().await?;
+                    wire::write_msg(&mut send, &SyncReq::Blobs { server: server.into(), hashes: chunk.to_vec() }).await?;
+                    Ok::<_, anyhow::Error>((send, recv))
+                }).await.map_err(|_| anyhow!("se perdió la conexión con la otra PC"))??;
                 send.finish()?;
                 for h in chunk {
                     let data = tokio::time::timeout(Duration::from_secs(60), wire::read_frame(&mut recv, snapshots::BLOCK)).await.map_err(|_| anyhow!("la otra PC dejó de enviar el mundo"))??;

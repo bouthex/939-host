@@ -63,6 +63,25 @@ A['linked-add'] = async () => {
   paintLinked();
 };
 A['linked-remove'] = async (el) => { try { await invoke('linked_remove', { id: el.dataset.id }); } catch (e) { fail(e); } paintLinked(); };
+/* ⋮ de cada servidor: acciones secundarias. */
+A['srv-menu'] = async (el, ev) => {
+  ev?.stopPropagation?.();
+  const sv = state.servers.find((x) => x.config.id === el.dataset.id); if (!sv) return;
+  const r = await dialog({ title: sv.config.name, cancel: 'Cerrar', buttons: [{ label: 'Copiar servidor…', value: 'copy', kind: 'pri' }, { label: 'Abrir carpeta', value: 'folder' }] });
+  if (r === 'folder') invoke('open_folder', { id: sv.config.id, which: 'server' }).catch(fail);
+  if (r === 'copy') copyServer(sv);
+};
+async function copyServer(sv) {
+  let name = `${sv.config.name} (copia)`;
+  const on = isActive(sv);
+  const ok = await dialog({ title: `Copiar «${sv.config.name}»`, confirm: 'Copiar',
+    body: `<label class="field">Nombre de la copia<input class="input" id="cp-n" maxlength="48" value="${esc(name)}"></label>
+      <p class="sm t2">Se crea un servidor nuevo e independiente con el mundo, los mods, la configuración, los datapacks y los resource packs. Tiene su propio puerto y no está compartido con nadie: los cambios en uno no tocan al otro.</p>
+      ${on ? '<p class="sm t2">Está encendido: el mundo se guarda antes de copiar y nadie se desconecta.</p>' : ''}`,
+    onMount: (d) => { const i = d.querySelector('#cp-n'); i.addEventListener('input', () => { name = i.value; }); i.select(); } });
+  if (!ok) return;
+  try { const id = await invoke('server_copy', { id: sv.config.id, name }); toast(`«${name.trim()}» creado`); go('server', { id }); } catch (e) { fail(e); }
+}
 /* Servidor compartido que ahora se juega en otra PC del grupo. */
 const elsewhere = (s) => { const h = state.hosting?.[s.config.id]; return h && h.hosting && !h.iAmHost && !isActive(s) ? h : null; };
 function serverRow(s) {
@@ -77,7 +96,7 @@ function serverRow(s) {
       <div class="c"><span class="xs t3">Jugadores</span><span class="mono sm">${away ? (['running', 'ready'].includes(away.state) ? `${away.players}/${c.maxPlayers}` : '—') : s.status === 'running' ? `${s.players.length}/${c.maxPlayers}` : '—'}</span></div>
       <div class="c opt"><span class="xs t3">Memoria</span><span class="mono sm">${s.memoryUsedMb != null ? fmtMB(s.memoryUsedMb) : fmtMB(c.memoryMb)}</span></div>
       <div class="c" style="min-width:96px;align-items:flex-end">${away ? awayAction(s, away) : quickAction(s)}</div>
-    </div>${icon('chev', 16)}</div>`;
+    </div><button class="btn s icon ghost" data-a="srv-menu" data-id="${esc(c.id)}" aria-label="Más opciones de ${esc(c.name)}" title="Más opciones">${icon('kebab', 16)}</button></div>`;
 }
 /* Estado real del servidor en la PC que lo aloja (el mismo que ven todas las PCs del grupo). */
 function awayState(a) {

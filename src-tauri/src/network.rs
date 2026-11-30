@@ -670,6 +670,11 @@ pub async fn servers_hosting(cluster: State<'_, Cluster>) -> AppResult<Vec<Hosti
 
 /// «Detener» un servidor que aloja otra PC del grupo (lo apaga esa PC, guardando).
 #[tauri::command]
+pub async fn group_member_perms(id: String, node: String, deny: Vec<String>, cluster: State<'_, Cluster>) -> AppResult<()> {
+    cluster.node().await?.set_member_perms(&id, &node, deny).await.map_err(|e| AppError::invalid(e.to_string()))
+}
+
+#[tauri::command]
 pub async fn group_stop_remote(id: String, cluster: State<'_, Cluster>) -> AppResult<String> {
     cluster.node().await?.stop_on_host(&id).await.map_err(|e| AppError::invalid(e.to_string()))
 }

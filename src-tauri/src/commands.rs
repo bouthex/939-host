@@ -750,6 +750,17 @@ pub async fn mods_import_folder(app: AppHandle, id: String, path: String) -> App
 
 /* ── Espacio y protección de las copias ── */
 
+/// «Copiar servidor»: copia completa e independiente, con progreso real.
+#[tauri::command]
+pub async fn server_copy(app: AppHandle, probe: State<'_, Probe>, id: String, name: String) -> AppResult<String> {
+    let total = host939_core::hardware::snapshot(&probe).total_ram_mb;
+    let op = app.state::<crate::ops::Ops>().begin(&app, &id, "Copiando el servidor", "Preparando la copia…", false);
+    let r = host939_core::version_change::copy_server(&app.state::<Manager>(), &id, &name, total, |m, f| op.stage(m, Some(f))).await;
+    match &r { Ok(_) => op.done("Copia lista"), Err(e) => op.fail(&e.message) }
+    let _ = app.emit("server-changed", serde_json::json!({ "id": id }));
+    r
+}
+
 /* ───────── Servidores encendidos fuera de 939 Host ───────── */
 
 #[tauri::command]

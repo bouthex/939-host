@@ -34,6 +34,7 @@ const ICONS = {
   x: '<path d="m5 5 10 10M15 5 5 15"/>',
   check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
   more: '<path d="M4.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM14.5 9.5h1v1h-1z" stroke-width="1.8"/>',
+  kebab: '<path d="M9.5 4.5h1v1h-1zM9.5 9.5h1v1h-1zM9.5 14.5h1v1h-1z" stroke-width="1.8"/>',
   box: '<path d="M10 2.5 16.5 6v8L10 17.5 3.5 14V6z"/><path d="M3.5 6 10 9.5 16.5 6M10 9.5v8"/>',
   cube: '<path d="M10 2.5 16.5 6v8L10 17.5 3.5 14V6z"/><path d="M3.5 6 10 9.5 16.5 6M10 9.5v8"/>',
   clock: '<path d="M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14z"/><path d="M10 6v4.5h3"/>',
@@ -134,12 +135,22 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 
 /* ───────── avisos y errores ───────── */
 function toast(message, kind = 'ok', detail = '') {
-  const el = document.createElement('div');
-  el.className = `toast ${kind === 'error' ? 'error' : 'ok'}`;
-  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
-  el.innerHTML = `<span>${esc(message)}</span>${detail ? `<span class="detail">${esc(detail)}</span>` : ''}`;
-  document.getElementById('toasts').appendChild(el);
-  setTimeout(() => el.remove(), kind === 'error' ? 8000 : 3500);
+  const box = document.getElementById('toasts');
+  const key = `${kind}|${message}|${detail}`;
+  // El mismo aviso otra vez: se renueva el que está (no se apilan copias).
+  let el = [...box.children].find((t) => t.dataset.key === key);
+  if (!el) {
+    el = document.createElement('div');
+    el.dataset.key = key;
+    el.className = `toast ${kind === 'error' ? 'error' : 'ok'}`;
+    el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    el.innerHTML = `<div class="grow" style="min-width:0"><span>${esc(message)}</span>${detail ? `<span class="detail">${esc(detail)}</span>` : ''}</div><button class="toast-x" aria-label="Cerrar" title="Cerrar">${icon('x', 13)}</button>`;
+    el.querySelector('.toast-x').addEventListener('click', () => el.remove());
+    box.appendChild(el);
+    while (box.children.length > 4) box.firstElementChild.remove();
+  }
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.remove(), kind === 'error' ? 9000 : 4000);
 }
 function errMsg(e) { return typeof e === 'string' ? e : e?.message || 'Ocurrió un error inesperado.'; }
 function fail(e) {
@@ -540,16 +551,31 @@ function scrollSpy(tocSel, prefix) {
    también de los avisos de instalación, cambio de versión y reparación. */
 const OPS_LIVE = new Map();
 function serverName(id) { return (state.servers || []).find((x) => x.config?.id === id)?.config?.name || ''; }
+/* Avisos de operaciones (abajo a la derecha). Uno por operación (se actualiza, no se duplica).
+   La X lo oculta solo en esta PC: no cancela nada ni cambia lo que ven las demás. Uno oculto
+   vuelve a verse solo si la operación termina con error. */
+const OPS_HIDDEN = new Set();
 function opUpsert(o) {
   const prev = OPS_LIVE.get(o.id);
   OPS_LIVE.set(o.id, { ...prev, ...o, at: Date.now() });
-  if (o.state === 'done' || o.state === 'cancelled') setTimeout(() => { const x = OPS_LIVE.get(o.id); if (x && x.state !== 'running' && x.state !== 'error') { OPS_LIVE.delete(o.id); paintOps(); } }, 4000);
+  if (o.state === 'error') OPS_HIDDEN.delete(o.id);
+  if (o.state === 'done' || o.state === 'cancelled') setTimeout(() => { const x = OPS_LIVE.get(o.id); if (x && x.state !== 'running' && x.state !== 'error') { OPS_LIVE.delete(o.id); OPS_HIDDEN.delete(o.id); paintOps(); } }, 4000);
   paintOps();
 }
+/* Red de seguridad: si se perdió el aviso de fin, una operación que la app ya no tiene en curso
+   deja de mostrarse como «en curso» (antes podía quedar «Sincronizando» para siempre). */
+setInterval(async () => {
+  const live = [...OPS_LIVE.values()].filter((o) => o.state === 'running' && typeof o.id === 'number');
+  if (!live.length) return;
+  const running = new Set((await invoke('ops_running').catch(() => null) || live).map((o) => o.id));
+  let changed = false;
+  for (const o of live) if (!running.has(o.id) && Date.now() - o.at > 5000) { OPS_LIVE.delete(o.id); OPS_HIDDEN.delete(o.id); changed = true; }
+  if (changed) paintOps();
+}, 10000);
 function paintOps() {
   const root = document.getElementById('ops');
   if (!root) return;
-  const list = [...OPS_LIVE.values()].slice(-4);
+  const list = [...OPS_LIVE.values()].filter((o) => !OPS_HIDDEN.has(o.id)).slice(-4);
   root.innerHTML = list.map((o) => {
     const pct = o.state === 'running' && typeof o.fraction === 'number' ? Math.round(o.fraction * 100) : null;
     const who = o.server ? serverName(o.server) : '';
@@ -558,13 +584,19 @@ function paintOps() {
       <div class="row" style="gap:10px;align-items:flex-start">${mark}<div class="grow" style="min-width:0"><b class="ellipsis" style="display:block">${esc(o.title)}${who ? ` <span class="t3" style="font-weight:400">· ${esc(who)}</span>` : ''}</b>
         <span class="xs t2" style="display:block">${esc(o.state === 'error' ? (o.error || 'Falló') : o.stage || '')}${pct !== null ? ` · ${pct} %` : ''}</span></div>
         ${o.state === 'running' && o.cancellable ? `<button class="btn s ghost" data-a="op-cancel" data-op="${o.id}">Cancelar</button>` : ''}
-        ${o.state === 'error' ? `<button class="btn s icon ghost" data-a="op-dismiss" data-op="${o.id}" aria-label="Cerrar">${icon('x', 14)}</button>` : ''}</div>
+        <button class="btn s icon ghost op-x" data-a="op-dismiss" data-op="${esc(String(o.id))}" aria-label="Ocultar este aviso" title="Ocultar (solo en esta PC; no cancela nada)">${icon('x', 14)}</button></div>
       ${o.state === 'running' ? `<div class="bar${pct === null ? ' indet' : ''}"><i style="${pct !== null ? `width:${pct}%` : ''}"></i></div>` : ''}
     </div>`;
   }).join('');
 }
 A['op-cancel'] = async (el) => { el.disabled = true; el.textContent = 'Cancelando…'; await invoke('op_cancel', { id: Number(el.dataset.op) }).catch(fail); };
-A['op-dismiss'] = (el) => { OPS_LIVE.delete(Number(el.dataset.op)) || OPS_LIVE.delete(el.dataset.op); paintOps(); };
+A['op-dismiss'] = (el) => {
+  const id = OPS_LIVE.has(Number(el.dataset.op)) ? Number(el.dataset.op) : el.dataset.op;
+  const o = OPS_LIVE.get(id);
+  // Terminada: se borra. En curso: se oculta acá y la operación sigue.
+  if (!o || o.state !== 'running') OPS_LIVE.delete(id); else OPS_HIDDEN.add(id);
+  paintOps();
+};
 async function setupOps() {
   for (const o of await invoke('ops_running').catch(() => [])) opUpsert(o);
   await listen('op', (ev) => opUpsert(ev.payload));

@@ -376,3 +376,136 @@ fn free_port(base: u16) -> u16 {
     let used: Vec<u16> = instance::list_configs().iter().map(|c| c.port).collect();
     (base.saturating_add(1)..=base.saturating_add(200)).chain(25565..26000).find(|p| !used.contains(p) && std::net::TcpListener::bind(("0.0.0.0", *p)).is_ok()).unwrap_or(base + 1)
 }
+
+/// «Copiar servidor»: un servidor nuevo e independiente con todo lo del original (mundo,
+/// datapacks, mods, configuración, resource packs, logo y ajustes), con su propio id, nombre y
+/// puerto. No se copia lo que identifica o bloquea al original: su grupo, su permiso de
+/// anfitrión, sus puntos de restauración, su dirección `.939host`, registros ni bloqueos.
+/// Si el original está encendido, el mundo se guarda y se congela el guardado mientras se copia
+/// (nadie se desconecta). Si falla o falta espacio, no queda una copia a medias.
+pub async fn copy_server(mgr: &Manager, id: &str, new_name: &str, total_ram_mb: u64, mut progress: impl FnMut(&str, f64)) -> AppResult<String> {
+    let src = instance::load(id)?;
+    let name = new_name.trim();
+    if name.is_empty() { return Err(AppError::invalid("Elegí un nombre para la copia.")); }
+    if instance::list_configs().iter().any(|c| c.name.eq_ignore_ascii_case(name)) { return Err(AppError::invalid("Ya hay un servidor con ese nombre.")); }
+    let from = paths::server_run_dir(id);
+    // Lo que no se copia: bloqueos, registros y restos que identifican al original o a su ejecución.
+    let skip = |rel: &std::path::Path| -> bool {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        let top = s.split('/').next().unwrap_or("");
+        matches!(top, "logs" | "crash-reports" | "debug" | ".939host.lock") || s.ends_with("session.lock") || s.ends_with(".tmp") || s.ends_with(".part")
+    };
+    let mut files = vec![];
+    let mut bytes = 0u64;
+    let mut stack = vec![from.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).map_err(|e| AppError::io("No se pudo leer el servidor", e))?.flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(&from).unwrap_or(&p).to_path_buf();
+            if skip(&rel) { continue; }
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() { stack.push(p); } else if m.is_file() { bytes += m.len(); files.push((rel, m.len())); }
+        }
+    }
+    // Espacio: lo que ocupa el servidor y un margen de 1 GB.
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    if let Some(free) = disks.list().iter().filter(|d| from.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space()) {
+        if bytes.saturating_add(1 << 30) > free {
+            return Err(AppError::invalid(format!("No hay espacio suficiente: la copia necesita {:.1} GB y quedan {:.1} GB libres.", bytes as f64 / 1e9, free as f64 / 1e9)));
+        }
+    }
+    let input = crate::model::CreateServerInput {
+        name: name.into(), description: src.description.clone(), mc_version: src.mc_version.clone(), loader: Loader::Vanilla, memory_mb: src.memory_mb,
+        difficulty: src.difficulty.clone(), gamemode: src.gamemode.clone(), max_players: src.max_players, port: free_port(src.port), online_mode: src.online_mode,
+        whitelist: src.whitelist, view_distance: src.view_distance, simulation_distance: src.simulation_distance, level_seed: src.level_seed.clone(),
+        accept_eula: true, import_world_path: None, optimize: vec![],
+    };
+    // Se crea como Vanilla (sin consultar loaders en Internet): el loader y su versión vienen del
+    // original al copiar sus ajustes, más abajo.
+    let created = instance::create(input, total_ram_mb).await?;
+    let new_id = created.id.clone();
+    let to = paths::server_run_dir(&new_id);
+    let running = mgr.runtime(id).lock().unwrap().status() == RunStatus::Running;
+    let result = (|| -> AppResult<()> {
+        if running {
+            progress("Guardando el mundo del original (nadie se desconecta)", 0.0);
+            mgr.send_command(id, "save-off")?;
+            mgr.command_and_wait_save(id, "save-all flush", Duration::from_secs(120))?;
+        }
+        let mut done = 0u64;
+        let mut last = Instant::now();
+        for (rel, len) in &files {
+            let dst = to.join(rel);
+            if let Some(p) = dst.parent() { std::fs::create_dir_all(p).map_err(|e| AppError::io("No se pudo crear la copia", e))?; }
+            std::fs::copy(from.join(rel), &dst).map_err(|e| AppError::io("No se pudo copiar un archivo del servidor", e).with_detail(rel.display().to_string()))?;
+            done += len;
+            if last.elapsed() > Duration::from_millis(200) { progress(&format!("Copiando archivos: {:.0} de {:.0} MB", done as f64 / 1e6, bytes as f64 / 1e6), if bytes > 0 { done as f64 / bytes as f64 } else { 1.0 }); last = Instant::now(); }
+        }
+        Ok(())
+    })();
+    if running { let _ = mgr.send_command(id, "save-on"); }
+    if let Err(e) = result {
+        // Nada a medias: la copia incompleta se borra entera (el original no se tocó).
+        let _ = std::fs::remove_dir_all(paths::server_dir(&new_id));
+        return Err(e);
+    }
+    // Ajustes: todos los del original salvo identidad, nombre, puerto y fecha.
+    let mut cfg = src.clone();
+    cfg.id = new_id.clone();
+    cfg.name = name.into();
+    cfg.port = created.port;
+    cfg.created_at = created.created_at.clone();
+    cfg.motd = src.motd.replace(&src.name, name);
+    cfg.logo = None;
+    if src.logo.is_some() && crate::logo::copy(id, &new_id).is_ok() { cfg.logo = src.logo.clone(); }
+    for f in ["mods.json"] { if let Ok(b) = std::fs::read(paths::server_dir(id).join(f)) { let _ = std::fs::write(paths::server_dir(&new_id).join(f), b); } }
+    instance::save(&cfg)?;
+    // server.properties con el puerto y el nombre de la copia (el resto, igual).
+    let _ = crate::properties::write_for(&cfg);
+    progress("Copia lista", 1.0);
+    Ok(new_id)
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copiar_servidor_es_independiente_y_completo() {
+        let _ = paths::init(std::env::temp_dir().join("939host-copy-tests"));
+        let input = crate::model::CreateServerInput { name: format!("Original {}", std::process::id()), description: String::new(), mc_version: "1.21.4".into(), loader: Loader::Vanilla, memory_mb: 2048,
+            difficulty: "normal".into(), gamemode: "survival".into(), max_players: 10, port: 25700, online_mode: true, whitelist: false, view_distance: 10, simulation_distance: 10, level_seed: String::new(), accept_eula: true, import_world_path: None, optimize: vec![] };
+        let mut src = instance::create(input, 16384).await.unwrap();
+        src.spawn_protection = 0;
+        src.installed = true;
+        instance::save(&src).unwrap();
+        let run = paths::server_run_dir(&src.id);
+        for (f, c) in [("world/level.dat", "nivel"), ("world/datapacks/dp.zip", "dp"), ("mods/a.jar", "mod"), ("config/a.toml", "x=1"), ("resourcepacks/p.zip", "pack"), ("server.jar", "jar"), ("world/session.lock", "lock"), ("logs/latest.log", "log")] {
+            std::fs::create_dir_all(run.join(f).parent().unwrap()).unwrap();
+            std::fs::write(run.join(f), c).unwrap();
+        }
+        // Lo que identifica al original (grupo, permiso, puntos) no se copia.
+        std::fs::write(paths::server_dir(&src.id).join("share.json"), "{}").unwrap();
+        std::fs::write(paths::server_dir(&src.id).join("lease.json"), "{}").unwrap();
+        let mgr = Manager::new(std::sync::Arc::new(crate::events::NoEvents));
+        let mut steps = 0;
+        let new_id = copy_server(&mgr, &src.id, &format!("Copia {}", std::process::id()), 16384, |_, _| steps += 1).await.unwrap();
+        assert_ne!(new_id, src.id);
+        let c = instance::load(&new_id).unwrap();
+        let to = paths::server_run_dir(&new_id);
+        for (f, want) in [("world/level.dat", "nivel"), ("world/datapacks/dp.zip", "dp"), ("mods/a.jar", "mod"), ("config/a.toml", "x=1"), ("resourcepacks/p.zip", "pack"), ("server.jar", "jar")] {
+            assert_eq!(std::fs::read_to_string(to.join(f)).unwrap(), want, "{f}");
+        }
+        assert!(!to.join("world/session.lock").exists() && !to.join("logs").exists(), "sin bloqueos ni registros");
+        assert!(!paths::server_dir(&new_id).join("share.json").exists() && !paths::server_dir(&new_id).join("lease.json").exists(), "identidad propia");
+        assert_ne!(c.port, src.port, "puerto propio");
+        assert!(c.installed && c.mc_version == src.mc_version && c.spawn_protection == 0, "ajustes del original");
+        // Independiente: cambiar la copia no toca el original.
+        std::fs::write(to.join("world/level.dat"), "cambiado").unwrap();
+        assert_eq!(std::fs::read_to_string(run.join("world/level.dat")).unwrap(), "nivel");
+        assert!(steps > 0);
+        // Un nombre repetido no crea nada.
+        assert!(copy_server(&mgr, &src.id, &c.name, 16384, |_, _| {}).await.is_err());
+    }
+}
+
