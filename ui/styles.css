@@ -907,7 +907,9 @@ details.tech[open] > summary::before { content: '▾ '; }
 .addr-sec:first-of-type { margin-top: 6px; }
 
 /* Avisos: siempre se pueden cerrar (solo en esta PC). */
-.toast { display: flex; align-items: flex-start; gap: 10px; }
+.toast { flex-direction: row !important; align-items: flex-start; gap: 10px; }
+.toast > .grow { display: flex; flex-direction: column; gap: 2px; }
+.toast.ok > .grow > span:first-child::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--go); margin-right: 8px; vertical-align: middle; }
 .toast-x, .op-x { flex: none; }
 .toast-x { border: 0; background: none; color: inherit; opacity: .6; cursor: pointer; padding: 2px; margin: -2px -4px 0 0; border-radius: 6px; display: inline-flex; }
 .toast-x:hover, .toast-x:focus-visible { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
@@ -922,3 +924,9 @@ details.tech[open] > summary::before { content: '▾ '; }
 .btn.spin svg { animation: spin360 .8s linear infinite; }
 @keyframes spin360 { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .btn.spin svg { animation: none; } }
+
+/* Chat con la foto de quien escribe. */
+.msg-line { display: flex; align-items: flex-start; gap: 8px; }
+.msg-av { margin-top: 4px; }
+.msg-line.me { flex-direction: row-reverse; }
+.msg-av { width: 26px; flex: none; }

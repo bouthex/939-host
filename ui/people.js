@@ -91,14 +91,24 @@ A['chat-link'] = async (el) => {
   try { await invoke('open_link', { url: el.dataset.url }); }
   catch { try { await navigator.clipboard.writeText(el.dataset.url); toast('Enlace copiado: pegalo en tu navegador si confiás en él.'); } catch { toast('No se pudo copiar', 'error'); } }
 };
-function msgHTML(m, group) {
-  const who = group && !m.fromMe ? `<span class="xs b">${esc(m.fromName || 'Alguien')}</span>` : '';
+/* Foto de quien escribe: la propia, la del amigo o la de cada integrante del grupo (por su
+   identidad de PC, nunca por el nombre: no se muestra la foto de otra persona). Sin foto, el
+   avatar predeterminado. */
+function senderAvatar(m, peer) {
+  if (m.fromMe) return pcAvatar(state.info?.settings?.nodeSymbol || '', 26, '', state.photo || null);
+  const f = (ppl.view?.friends || []).find((x) => x.node === (m.from || peer?.node));
+  return pcAvatar('', 26, '', f?.avatar || (m.from ? null : peer?.avatar) || null);
+}
+function msgHTML(m, group, peer, prev) {
+  const same = prev && prev.fromMe === m.fromMe && (prev.from || '') === (m.from || '');
+  const av = `<span class="msg-av">${same ? '' : senderAvatar(m, peer)}</span>`;
+  const who = group && !m.fromMe && !same ? `<span class="xs b">${esc(m.fromName || 'Alguien')}</span>` : '';
   const pend = m.fromMe && !m.delivered ? (group && m.pending?.length ? ` · falta entregar a ${m.pending.length}` : ' · pendiente') : '';
-  return `<div class="msg ${m.fromMe ? 'me' : ''}">${who}<div class="bubble">${linkify(m.text)}</div><span class="xs t3 row" style="gap:6px">${esc(new Date(m.at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }))}${pend}<button class="msg-copy" data-a="copy" data-text="${esc(m.text)}" data-msg="Mensaje copiado" aria-label="Copiar mensaje" title="Copiar mensaje">${icon('copy', 12)}</button></span></div>`;
+  return `<div class="msg-line ${m.fromMe ? 'me' : ''}">${av}<div class="msg ${m.fromMe ? 'me' : ''}">${who}<div class="bubble">${linkify(m.text)}</div><span class="xs t3 row" style="gap:6px">${esc(new Date(m.at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }))}${pend}<button class="msg-copy" data-a="copy" data-text="${esc(m.text)}" data-msg="Mensaje copiado" aria-label="Copiar mensaje" title="Copiar mensaje">${icon('copy', 12)}</button></span></div></div>`;
 }
 
 function groupChatHTML(g) {
-  const msgs = ppl.chat.map((m) => msgHTML(m, true)).join('');
+  const msgs = ppl.chat.map((m, i, a) => msgHTML(m, true, null, a[i - 1])).join('');
   return `<div class="card-head"><div class="row" style="gap:10px"><span class="avatar" style="width:32px;height:32px">${icon('friends', 16)}</span><div style="min-width:0"><b>${esc(g.name)}</b><div class="xs t3 ellipsis">${esc(g.members.map((m) => (m.me ? 'Vos' : m.name)).join(', '))}</div></div></div>
       <div class="btns"><button class="btn s ghost" data-a="grp-add" data-id="${esc(g.id)}">${icon('plus', 14)}Sumar amigos</button><button class="btn s ghost" data-a="grp-rename" data-id="${esc(g.id)}">Cambiar nombre</button><button class="btn s ghost" data-a="grp-leave" data-id="${esc(g.id)}" data-tone="halt">Salir</button></div></div>
     <div class="chat-log" id="chat-log">${msgs || '<div class="sm t3" style="text-align:center;padding:24px">Todavía no hay mensajes.</div>'}</div>
@@ -119,7 +129,7 @@ function paintTyping() {
 }
 
 function chatHTML(f) {
-  const msgs = ppl.chat.map((m) => msgHTML(m, false)).join('');
+  const msgs = ppl.chat.map((m, i, a) => msgHTML(m, false, f, a[i - 1])).join('');
   return `<div class="card-head"><div class="row" style="gap:10px">${pcAvatar('', 32, '', f.avatar)}<div><b>${esc(f.name)}</b><div class="xs t3">${f.online ? 'Conectado' : 'Desconectado'}${f.sharedGroups.length ? ` · Comparten: ${esc(f.sharedGroups.join(', '))}` : ''}</div></div></div>
       <div class="btns"><button class="btn s ghost" data-a="ppl-remove" data-node="${esc(f.node)}" data-name="${esc(f.name)}">Quitar</button><button class="btn s ghost" data-a="ppl-block" data-node="${esc(f.node)}" data-name="${esc(f.name)}" data-tone="halt">Bloquear</button></div></div>
     <div class="chat-log" id="chat-log">${msgs || '<div class="sm t3" style="text-align:center;padding:24px">Todavía no hay mensajes.</div>'}</div>
