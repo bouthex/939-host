@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Firma estable.json para una versión ya empaquetada y la verifica contra la raíz de la app.
-# Lo usa el workflow Release (clave real del entorno protegido «publicacion») y la CI de pruebas
+# Lo usa el workflow «Publicar versión oficial» (clave real, tras la aprobación del administrador) y la CI de pruebas
 # (clave descartable): así el camino de publicación se ensaya en cada ejecución.
 # Uso: H939_CLAVE_PUBLICACION=… scripts/firmar-actualizacion.sh <versión> <carpeta-dist> <distribucion.json> <raiz-1.json> [raiz-2.json …]
 set -euo pipefail

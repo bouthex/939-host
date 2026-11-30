@@ -68,29 +68,56 @@ Estado real de la confianza (25/11/2026):
 
 ## Publicar una versión oficial
 
-Configuración única (una sola vez, en GitHub → *Settings* del repositorio):
+Se publica solo desde GitHub, con un botón y tu aprobación. Nada se publica por un commit, un push,
+una etiqueta o una compilación de prueba.
 
-1. *Environments* → *New environment* → nombre `publicacion`.
-2. En ese entorno: *Required reviewers* → el propietario (`bouthex`). Guardar.
-3. *Environment secrets* → *Add secret* → nombre `H939_CLAVE_PUBLICACION`, valor: el contenido del
-   archivo `clave-publicacion.secreta` que se entregó junto con esta versión. Después borrar ese archivo.
-4. Guardar el archivo de recuperación fuera de la PC (papel y pendrive) y borrarlo de la PC.
+### Configuración única (una sola vez)
 
-Cada versión nueva:
+En GitHub → repositorio → *Settings* → *Environments*:
 
-1. Se suben las mejoras a la rama y se cambia la versión (`src-tauri/tauri.conf.json`, `Cargo.toml` y el
-   valor por defecto del instalador) a la siguiente (por ejemplo, 1.1.1 o 1.2.0).
-2. «Pruebas en Windows» tiene que quedar en verde para ese commit.
-3. Con la aprobación del propietario se sube la etiqueta `vX.Y.Z` a ese commit.
-4. El workflow `Release` comprueba que el commit tiene las pruebas en verde, compila la versión de
-   entrega sin ganchos de prueba, y **espera la aprobación del propietario** en GitHub (*Review
-   deployments* → *Approve*) antes de usar la clave. Firma `estable.json`, lo verifica y crea la release
-   (marcada como la última) con el instalador, la portable, `SHA256SUMS.txt`, `estable.json` y las raíces.
-5. A partir de ahí, cada 939 Host 1.1.0 o posterior la detecta al abrir (o en menos de 6 horas) y se
-   actualiza solo.
+1. *New environment* → nombre exacto `production-release` → *Configure environment*.
+2. Marcar *Required reviewers*, agregar `bouthex` y *Save protection rules*.
+   No marcar *Prevent self-review* (si no, no podrías aprobar tus propias publicaciones).
+3. Entrar al entorno `publicacion` (ya existe y tiene la clave) y confirmar que también tiene
+   *Required reviewers* con `bouthex`.
 
-Nada se publica solo por un commit, un push o una compilación de prueba. Sin la aprobación (o sin el
-secreto), el workflow se detiene antes de crear la release.
+Con eso alcanza: la clave sigue en `publicacion` y no hay que copiarla ni crear claves nuevas.
+Se aprueba dos veces en cada publicación (primero `production-release`, después `publicacion`).
+
+*Opcional, para aprobar una sola vez:* solo si todavía tenés el archivo `clave-publicacion.secreta`,
+cargalo como secreto `H939_CLAVE_PUBLICACION` dentro de `production-release` y creá en *Settings* →
+*Secrets and variables* → *Actions* → *Variables* la variable `H939_FIRMA_ENTORNO` con el valor
+`production-release`. Si no tenés el archivo, no hagas nada: funciona igual con dos aprobaciones.
+
+Si un entorno no existe o no exige aprobación, el workflow se detiene antes de compilar y no publica.
+
+### Cada versión (1.4.0 y las siguientes)
+
+1. GitHub → *Actions* → **Publicar versión oficial** → *Run workflow*.
+2. Escribir la **versión** (por ejemplo `1.4.0`) y el **commit** (por ejemplo `4f540b2`) → *Run workflow*.
+3. Esperar. Si algo no está bien, se detiene en rojo con el motivo y no se publica nada.
+4. Cuando aparezca *Review deployments*: marcar el entorno → *Approve and deploy*.
+   (Con la configuración por defecto, aparece una segunda vez para `publicacion`: aprobar de nuevo.)
+5. Al terminar en verde, la versión es la oficial y las apps compatibles la ven sola.
+
+Antes de pedir la aprobación, el workflow comprueba que la versión es válida y mayor que la última
+oficial, que el commit es del repositorio y tiene esa versión y su sección en `CHANGELOG.md`, que la CI
+y «Pruebas en Windows» están en verde para ese commit, que no existe ya esa versión, y compila el
+instalador y la portable. Después de aprobar firma `estable.json` con la clave actual, lo verifica con
+la raíz de la app, sube todo a un **borrador** (las apps no lo ven), lo vuelve a descargar y comprueba
+firmas y SHA-256, y recién ahí lo publica como la última versión. Si falla en el medio, como mucho queda
+un borrador invisible; el siguiente intento lo reemplaza.
+
+### Qué versiones lo reciben solas
+
+- **1.3.0 (pruebas del 24–25/11) y 1.4.0 en adelante**: confían en la raíz actual y la reciben solas al
+  abrir (o en menos de 6 horas).
+- **1.1.0 y 1.2.0 de prueba**: confían en una raíz anterior cuya clave se perdió; hay que instalar la
+  versión nueva a mano una vez. Mundos y configuración quedan en `%LOCALAPPDATA%\939Host`.
+- **0.9.0**: no busca actualizaciones; instalación manual una vez.
+
+Las preferencias de actualización (canal, estado) están en `%LOCALAPPDATA%\939Host\actualizaciones.json`
+y el instalador no las toca.
 
 ### Si la clave de publicación se expone o se pierde
 

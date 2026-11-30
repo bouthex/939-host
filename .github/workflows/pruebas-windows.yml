@@ -48,7 +48,7 @@ jobs:
           target/debug/939publicar iniciar-ci --carpeta "$k"
           mkdir -p dist-prueba
           python3 -c "import json,sys;json.dump({'raiz':json.load(open(sys.argv[1])),'url':'http://127.0.0.1:8939'},open('dist-prueba/distribucion.json','w'))" "$k/raiz-1.json"
-          # Mismo script que el workflow Release (ensayo del camino de publicación).
+          # Mismo script que «Publicar versión oficial» (ensayo del camino de publicación).
           H939_CLAVE_PUBLICACION="$(cat "$k/clave-publicacion.secreta")" PUBLICAR_BIN=target/debug/939publicar \
             scripts/firmar-actualizacion.sh "$(scripts/version.sh)" dist dist-prueba/distribucion.json "$k/raiz-1.json"
           mv dist/estable.json dist-prueba/
