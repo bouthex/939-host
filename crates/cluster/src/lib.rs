@@ -1560,7 +1560,8 @@ impl GroupNode {
             // estaba desconectada o no recibió el aviso). Antes de encender con el mundo local se
             // pregunta al grupo y, si hay una versión más nueva, se copia primero: si no, se
             // encendería un mundo viejo (se «pierde» lo último jugado).
-            self.inner.ensure_newest(server).await?;
+            // En el montón: estas esperas anidadas no entran en la pila de 1 MB de Windows.
+            Box::pin(self.inner.ensure_newest(server)).await?;
             if !lease::read(server).map(|l| l.held_by(&self.inner.me)).unwrap_or(false) { return Box::pin(self.prepare_start(server)).await; }
             self.inner.with_state(server, |s| s.fenced = false);
             return Ok(());
@@ -1571,14 +1572,14 @@ impl GroupNode {
                 if online {
                     // Si allá está apagado, se le pide el servidor: lo pasa solo, con el estado final.
                     // Iniciar no es pedir ser anfitriona: si allá está apagado, se enciende allá.
-                    let host_running = matches!(self.inner.rpc_timeout(&l.host, &Req::Info { server: server.into() }, Duration::from_secs(4)).await, Ok(Resp::Info(i)) if i.running);
+                    let host_running = matches!(Box::pin(self.inner.rpc_timeout(&l.host, &Req::Info { server: server.into() }, Duration::from_secs(4))).await, Ok(Resp::Info(i)) if i.running);
                     if !host_running {
-                        match self.start_on_host(server).await {
+                        match Box::pin(self.start_on_host(server)).await {
                             Ok(m) => bail!("PEDIDO:{m}"),
                             // Allá no se puede encender (no permite alojar, se quedó sin copia…): si
                             // esta PC puede alojarlo, se le pide con el último estado del mundo.
                             Err(e) if self.can_request_check(server).is_ok() => {
-                                let name = self.request_host(server).await.map_err(|e2| anyhow!("{e}. Tampoco se pudo pasar a esta PC: {e2}"))?;
+                                let name = Box::pin(self.request_host(server)).await.map_err(|e2| anyhow!("{e}. Tampoco se pudo pasar a esta PC: {e2}"))?;
                                 bail!("PEDIDO:En la PC de {} no se pudo encender ({e}): te lo está pasando con el último estado del mundo. Se enciende solo en esta PC en unos segundos.", nice(&name));
                             }
                             Err(e) => return Err(e),
@@ -1590,16 +1591,16 @@ impl GroupNode {
             }
             LeaseState::Released => {
                 // Antes de decidir, se consulta al grupo y se copia el último estado si alguien lo tiene.
-                self.inner.tick_server(server).await;
+                Box::pin(self.inner.tick_server(server)).await;
                 let mine = fresh(&snapshots::latest(server));
                 if mine < l.required {
                     // Otra PC conectada tiene la última versión: se enciende allá.
-                    if let Ok(m) = self.start_on_host(server).await { bail!("PEDIDO:{m}"); }
+                    if let Ok(m) = Box::pin(self.start_on_host(server)).await { bail!("PEDIDO:{m}"); }
                     bail!("La última versión del mundo quedó en la PC de {}, que no está conectada. Esperá a que se conecte para copiarla, o usá «Recuperar aquí» con la versión que tenés.", nice(&l.host_name));
                 }
                 self.inner.new_lease(server, l.epoch, LeaseKind::Claim)?;
-                self.inner.place_latest(server).await?;
-                self.inner.broadcast_lease(server).await;
+                Box::pin(self.inner.place_latest(server)).await?;
+                Box::pin(self.inner.broadcast_lease(server)).await;
                 Ok(())
             }
         }
@@ -1610,7 +1611,7 @@ impl GroupNode {
     /// (primero la propietaria). Devuelve el aviso para mostrar.
     pub async fn start_on_host(&self, server: &str) -> Result<String> {
         let inner = &self.inner;
-        inner.tick_server(server).await;
+        Box::pin(inner.tick_server(server)).await;
         let l = lease::read(server).ok_or_else(|| anyhow!("Todavía no llegaron los datos del grupo. Esperá unos segundos con otra PC del grupo conectada."))?;
         let window = inner.timing.host_dead;
         let target = match l.state {
@@ -2661,7 +2662,7 @@ impl Inner {
     /// desconectadas, con lo último que se supo de ellas). Si hay una más nueva, la copia de una
     /// PC conectada y la deja lista; si solo la tiene una PC desconectada, no enciende y lo dice.
     async fn ensure_newest(self: &Arc<Self>, server: &str) -> Result<()> {
-        self.tick_server(server).await;
+        Box::pin(self.tick_server(server)).await;
         // Una respuesta nueva de cada PC conectada que puede alojar, pedida ahora (la vuelta de
         // arriba puede haber salteado a alguna con una consulta vieja en curso): su permiso y su
         // último punto cuentan antes de decidir.
@@ -2672,7 +2673,7 @@ impl Inner {
         let answers = futures_util::future::join_all(peers.iter().map(|n| self.rpc_timeout(n, &req, Duration::from_secs(5)))).await;
         for (n, r) in peers.iter().zip(answers) {
             if let Ok(Resp::Info(i)) = r {
-                if let Some(l) = &i.lease { if self.accept_lease(server, l, n).await { self.after_lease_change(server).await; } }
+                if let Some(l) = &i.lease { if Box::pin(self.accept_lease(server, l, n)).await { Box::pin(self.after_lease_change(server)).await; } }
                 self.with_state(server, |s| { s.last_ok.insert(n.clone(), Instant::now()); if info_newer(s.infos.get(n), &i) { s.infos.insert(n.clone(), i); } });
             }
         }
@@ -2700,7 +2701,7 @@ impl Inner {
             bail!("La última versión del mundo está en la PC de {}, que no está conectada: si se encendiera acá se perdería lo último que se jugó allá. Esperá a que se conecte (se copia sola) o, si sabés que esa PC no va a volver, usá «Recuperar aquí».", nice(&name));
         }
         self.local.op(server, "Copiando la última versión", &format!("La PC de {} tiene una versión más nueva del mundo: se copia antes de encender.", nice(&name)), None);
-        let r = async { self.pull(server, &node, &snap).await?; self.place_latest(server).await }.await;
+        let r = async { Box::pin(self.pull(server, &node, &snap)).await?; self.place_latest(server).await }.await;
         self.local.op_end(server, "Copiando la última versión", r.as_ref().err().map(|e| e.to_string()).as_deref());
         r.map_err(|e| anyhow!("No se pudo copiar la versión más nueva desde la PC de {} ({e}); no se encendió para no usar un mundo viejo.", nice(&name)))
     }
@@ -2731,7 +2732,7 @@ impl Inner {
         let r = async {
             match lease::read(server) {
                 Some(l) if l.held_by(&self.me) => {
-                    self.ensure_newest(server).await?;
+                    Box::pin(self.ensure_newest(server)).await?;
                     if !lease::read(server).map(|l| l.held_by(&self.me)).unwrap_or(false) { bail!("Otra PC tiene el servidor ahora."); }
                 }
                 Some(l) if l.state == LeaseState::Released => {
