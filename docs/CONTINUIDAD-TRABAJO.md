@@ -121,3 +121,16 @@ externo que no creó 939 Host («Otro puerto»). Guía de prueba: `docs/PRUEBA-1
 
 Claves: el secreto del entorno `publicacion` coincide con la raíz de las apps (corrida 44988197652). 1.1.0/1.2.0 de prueba
 confían en la raíz anterior (clave perdida): instalación manual única de la 1.3.0. Guía física: pasos 33–38.
+
+## Etapa 29–30/11 (1.4.0: prueba real entre dos PCs)
+
+| Lo que vieron | Causa encontrada | Corrección | Verificación |
+|---|---|---|---|
+| B no veía el encendido hasta tocar Actualizar | El aviso de cambio (`SyncNow`) se mandaba una vez y sin reintento; si había una consulta en curso, la nueva se salteaba y llegaba el estado de antes | Reintentos del aviso; `repoll` al terminar la consulta en curso; informes con `boot`+`seq` (uno viejo no pisa uno nuevo) | `iniciar_y_detener_se_ven_en_vivo_en_las_dos_pcs` con tiempos reales y 2 avisos perdidos: 1,6 s |
+| «Iniciando en la nueva PC» al detener | El mensaje de Minecraft no miraba el estado real | Mensaje según el estado (apagado, iniciando, guardando, pasando, error) | código |
+| Se perdieron los últimos cambios | Con un permiso viejo en disco se encendía el mundo local sin preguntar; además la carpeta podía quedar atrás de un punto ya copiado | `ensure_newest` antes de encender (respuesta nueva de cada PC, copia o rechazo) y `run-version.json` | `iniciar_con_permiso_viejo_no_enciende_un_mundo_viejo` 5/5 |
+| El amigo no podía tocar el inventario | Solo la propietaria podía | Permisos por defecto para amigos + ⋮ de la administradora | `real_two_pc_group` (permiso quitado lo rechaza la anfitriona) |
+| Avisos trabados | Sin X en los avisos en curso; un fin perdido los dejaba para siempre; la copia podía colgarse al abrir el canal | X local, red de seguridad con `ops_running`, límite de tiempo | código + capturas |
+| Desborde de pila en Windows | Esperas anidadas grandes en el hilo principal (1 MB) | `Box::pin` | suite completa con `ulimit -s 1024` |
+
+Pendiente físico: escenarios A–G de `docs/PRUEBA-1.3.0-DOS-PCS.md` (sección 1.4.0).
