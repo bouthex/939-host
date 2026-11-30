@@ -438,6 +438,8 @@ fn main() {
             network::client_prepare_undo,
             network::group_stop_remote,
             network::group_member_perms,
+            network::group_refresh,
+            network::group_invite_friends,
             network::client_import_prefs,
             network::minecraft_dirs,
             network::minecraft_dir_set,

@@ -918,3 +918,7 @@ details.tech[open] > summary::before { content: '▾ '; }
 .addr-row:last-of-type { border-bottom: 0; }
 .addr-ic { width: 26px; height: 26px; border-radius: 8px; background: var(--surface2, var(--hover)); display: inline-flex; align-items: center; justify-content: center; color: var(--text2); flex: none; }
 .addr-v { font-size: 14px; overflow-wrap: anywhere; }
+
+.btn.spin svg { animation: spin360 .8s linear infinite; }
+@keyframes spin360 { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .btn.spin svg { animation: none; } }

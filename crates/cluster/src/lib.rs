@@ -1813,6 +1813,10 @@ impl GroupNode {
 
     async fn tick(&self, server: &str) { self.inner.tick_server(server).await; }
 
+    /// «Actualizar»: pide ahora el estado a las demás PCs (respuestas nuevas, ordenadas: nada
+    /// viejo pisa lo nuevo) y aplica el permiso más reciente. No copia el mundo.
+    pub async fn refresh(&self, server: &str) { self.inner.tick_server(server).await; }
+
     pub async fn status(&self, server: &str) -> GroupStatus {
         let inner = &self.inner;
         let share = network::load_share(server);

@@ -86,7 +86,9 @@ function drawHeader() {
   } else {
     const pauseBtn = s.key === 'paused' ? btn('resume', 'play', 'Reanudar', { pri: true })
       : btn('pause', 'pause', 'Pausar', { disabled: s.key !== 'running' && s.key !== 'saving' || !v.pauseSupported, title: v.pauseSupported ? 'Congela el mundo con /tick freeze; nadie se desconecta' : 'Pausar necesita Minecraft 1.20.3 o posterior' });
-    ctl = `${pauseBtn}${btn('restart', 'restart', 'Reiniciar', { disabled: busy || s.key === 'starting' || !!v.countdown })}${btn('stop', 'stop', s.key === 'stopping' ? 'Deteniendo…' : 'Detener', { disabled: busy || !!pendingOps[c.id] || !!v.countdown })}`;
+    // Compartido y alojado acá: pasarlo a otra PC está a la vista (no escondido en Grupo).
+    const canPass = g && g.iAmHost && g.members.some((m) => !m.isMe && m.online && m.canHost);
+    ctl = `${canPass ? `<button class="btn" data-a="handover" title="Lo pasa a la PC de un amigo sin perder nada">${icon('host', 16)}Pasar a otra PC</button>` : ''}${pauseBtn}${btn('restart', 'restart', 'Reiniciar', { disabled: busy || s.key === 'starting' || !!v.countdown })}${btn('stop', 'stop', s.key === 'stopping' ? 'Deteniendo…' : 'Detener', { disabled: busy || !!pendingOps[c.id] || !!v.countdown })}`;
   }
   const changed = state.lastState && state.lastState.id === c.id && state.lastState.key !== s.key;
   state.lastState = { id: c.id, key: s.key };
@@ -96,7 +98,7 @@ function drawHeader() {
   if (s.detail && !OPS[s.key]) meta.push(esc(s.detail));
   el.innerHTML = `<div class="srv-head">
       <div class="srv-title"><div class="row" style="gap:14px">${hostedElsewhere ? srvLogo(v.logoUrl, 44) : `<button class="logo-btn" data-a="logo-edit" title="Cambiar el logo" aria-label="Cambiar el logo">${srvLogo(v.logoUrl, 44)}</button>`}<h1 class="ellipsis">${esc(c.name)}</h1></div><div class="srv-meta">${hostedElsewhere ? remoteStatePill(g) : stateHTML(v, true).replace('class="statepill"', `class="statepill${changed ? ' changed' : ''}"`)}${meta.map((m) => `<span>${m}</span>`).join('')}</div></div>
-      <div class="ctl">${ctl}<button class="btn icon" data-a="folder" data-which="server" title="Abrir la carpeta del servidor" aria-label="Abrir la carpeta del servidor">${icon('folder', 16)}</button></div></div>
+      <div class="ctl">${ctl}<button class="btn icon" data-a="refresh-now" title="Actualizar (la información se actualiza sola; esto la pide ya)" aria-label="Actualizar">${icon('refresh', 16)}</button><button class="btn icon" data-a="folder" data-which="server" title="Abrir la carpeta del servidor" aria-label="Abrir la carpeta del servidor">${icon('folder', 16)}</button></div></div>
     ${v.countdown ? `<div class="countdown" role="status"><div class="row"><span class="num" id="cd-num">${cdLeft(v.countdown)}</span><div><b>${v.countdown.kind === 'restart' ? 'El servidor se reinicia' : 'El servidor se detiene'} en <span id="cd-txt">${cdLeft(v.countdown)}</span> segundos</b><div class="sm t2">Los jugadores ven la cuenta regresiva en el chat. El mundo se guarda antes de cerrar.</div></div></div>
       <div class="btns"><button class="btn s" data-a="cd-cancel" data-id="${id}">Cancelar</button><button class="btn s pri" data-a="cd-now" data-id="${id}" data-kind="${esc(v.countdown.kind)}">${v.countdown.kind === 'restart' ? 'Reiniciar ya' : 'Detener ya'}</button></div></div>` : ''}
     ${!hostedElsewhere && !v.countdown && !(v.installing || (prog && !prog.done)) ? opStrip(v, s) : ''}
@@ -357,7 +359,9 @@ tabDraw.group = async (el) => {
   state.share = st;
   const g = st.group;
   const head = `<div class="card pad"><label class="switch"><div class="grow"><b>Compartir con el grupo</b><span class="sm t2">Tus amigos juegan desde sus casas sin abrir puertos, y el servidor puede pasar de una PC a otra sin perder progreso. ${st.privateMode ? 'Modo privado activo: esta PC se conecta solo por relay y ninguna otra PC del grupo ve su IP (el relay ve la IP y el volumen, no el contenido).' : `Conexión directa cifrada${st.relays ? '; relays públicos gratuitos solo como último recurso' : ' (relays públicos desactivados en Configuración)'}.`}</span></div><input type="checkbox" id="share-toggle" ${st.enabled ? 'checked' : ''}></label></div>`;
-  const inviteBtns = `<div class="btns"><button class="btn pri" data-a="invite" data-role="coanfitrion">${icon('plus', 16)}Invitar coanfitrión</button><button class="btn" data-a="invite" data-role="jugador">${icon('plus', 16)}Invitar jugador</button></div>`;
+  // Invitar a amigos de 939 Host es directo (sin copiar códigos); el código queda para quien
+  // todavía no es amigo.
+  const inviteBtns = `<div class="btns"><button class="btn pri" data-a="invite-friends">${icon('friends', 16)}Invitar amigos</button><button class="btn" data-a="invite" data-role="coanfitrion">${icon('link', 16)}Invitar con un código</button></div>`;
   if (!st.enabled || !g) {
     el.innerHTML = `<div class="stack" style="gap:16px">${head}
       <div class="grid2"><div class="card pad stack">${icon('friends', 22)}<h2>Coanfitrión</h2><p class="sm t2" style="margin:0">Guarda una copia sincronizada y puede hostear el servidor cuando tu PC no esté.</p></div>
@@ -504,6 +508,24 @@ main.addEventListener('change', async (e) => {
 });
 A['invite-revoke'] = async (el) => { try { await invoke('invite_revoke', { id: state.params.id, secret: el.dataset.secret }); toast('Invitación revocada'); } catch (e) { fail(e); } drawTab(); };
 const PERMS = [['encender', 'Iniciar y detener el servidor'], ['jugadores', 'Administrar jugadores e inventarios'], ['ajustes', 'Cambiar ajustes, mods y archivos']];
+A['invite-friends'] = async () => {
+  const id = state.params.id;
+  const v = await invoke('friends_view').catch(() => null);
+  const inside = new Set((state.share?.group?.members || []).map((m) => m.nodeId));
+  const fr = (v?.friends || []).filter((f) => !inside.has(f.node));
+  if (!fr.length) {
+    if (await dialog({ title: 'Invitar amigos', body: '<p>Todavía no tenés amigos en 939 Host para invitar (o ya están todos). Podés invitar con un código: la persona lo pega en 939 Host.</p>', confirm: 'Invitar con un código' })) A.invite({ dataset: { role: 'coanfitrion' } });
+    return;
+  }
+  const pick = new Set(); let host = true;
+  const ok = await dialog({ title: 'Invitar amigos', confirm: 'Enviar invitación',
+    body: `<div class="stack" style="gap:6px;max-height:280px;overflow:auto">${fr.map((f) => `<label class="row" style="gap:10px"><input type="checkbox" data-if="${esc(f.node)}">${pcAvatar('', 30, '', f.avatar)}<span class="grow">${esc(f.name)}</span><span class="xs t3">${f.online ? 'En línea' : 'Desconectado'}</span></label>`).join('')}</div>
+      <label class="switch" style="margin-top:10px"><div class="grow"><b>Pueden alojarlo en su PC</b><span class="hint">Guardan una copia y pueden ser la PC que lo ejecuta. Apagado: solo juegan.</span></div><input type="checkbox" id="if-host" checked></label>
+      <p class="xs t3">A cada uno le llega por el chat una invitación propia, de un solo uso. Por defecto pueden iniciar, detener y administrar jugadores; lo cambiás después en ⋮.</p>`,
+    onMount: (d) => { d.querySelectorAll('[data-if]').forEach((c) => c.addEventListener('change', () => { if (c.checked) pick.add(c.dataset.if); else pick.delete(c.dataset.if); })); d.querySelector('#if-host').addEventListener('change', (e) => { host = e.target.checked; }); } });
+  if (!ok || !pick.size) return;
+  try { const n = await invoke('group_invite_friends', { id, nodes: [...pick], canHost: host }); toast(n === 1 ? 'Invitación enviada' : `${n} invitaciones enviadas`); } catch (e) { fail(e); }
+};
 A['member-menu'] = async (el) => {
   const g = state.share?.group; const m = g?.members.find((x) => x.nodeId === el.dataset.node); if (!m) return;
   const deny = new Set(m.deny || []);
@@ -568,7 +590,10 @@ A.handover = async () => {
   const g = state.share?.group; if (!g) return;
   const eligible = g.members.filter((m) => !m.isMe && m.online && m.canHost);
   let target = eligible[0]?.nodeId || null;
-  const ok = await dialog({ title: 'Pasar el servidor a otra PC', body: `<p class="sm">Se guarda y apaga acá, la otra PC copia lo que le falta y lo enciende. Los jugadores se desconectan unos segundos y vuelven a entrar con la misma dirección.</p>
+  const me = g.members.find((m) => m.isMe);
+  const ok = await dialog({ title: 'Pasar el servidor a otra PC', body: `<p class="sm">Ahora lo aloja <b>${esc(me?.name || 'esta PC')}</b>. Qué pasa:</p>
+    <ol class="sm t2" style="margin:4px 0 10px;padding-left:20px"><li>Se guarda el mundo y se apaga acá (los jugadores se desconectan unos segundos).</li><li>La otra PC copia solo lo que le falta y comprueba que tiene lo último.</li><li>Lo enciende y todos vuelven a entrar con la misma dirección.</li></ol>
+    <p class="xs t3">Nunca queda encendido en dos PCs. Si algo falla, vuelve a encenderse acá con el mismo mundo. La administración no cambia.</p>
     <label class="field">PC de destino<select class="input" id="ho-target">${eligible.map((m) => `<option value="${esc(m.nodeId)}">${esc(m.name)} · estado ${esc(ago(m.latestAt))}${m.path ? ` · ${m.path === 'relay' ? 'por relay' : 'directa'}` : ''}</option>`).join('')}</select></label>`, confirm: 'Pasar ahora', onMount: (d) => d.querySelector('#ho-target').addEventListener('change', (e) => { target = e.target.value; }) });
   if (!ok) return;
   toast('Pasando el servidor…');
@@ -585,6 +610,11 @@ A['take-here'] = async () => {
   toast('Recuperando…');
   try { await invoke('group_take_here', { id: state.params.id }); toast('El servidor está en línea en esta PC'); } catch (e) { fail(e); }
   refreshServer(); drawTab();
+};
+A['refresh-now'] = async (el) => {
+  el.disabled = true; el.classList.add('spin');
+  try { await invoke('group_refresh', { id: state.params.id }); await refreshServer(); if (state.tab === 'group') await drawTab(); toast('Actualizado'); } catch (e) { fail(e); }
+  el.disabled = false; el.classList.remove('spin');
 };
 A['group-sync'] = async () => { try { await invoke('group_sync', { id: state.params.id }); toast('Sincronizado'); } catch (e) { fail(e); } drawTab(); };
 

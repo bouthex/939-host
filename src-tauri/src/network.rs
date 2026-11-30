@@ -669,6 +669,28 @@ pub async fn servers_hosting(cluster: State<'_, Cluster>) -> AppResult<Vec<Hosti
 }
 
 /// «Detener» un servidor que aloja otra PC del grupo (lo apaga esa PC, guardando).
+/// Invita amigos directamente (sin copiar códigos): a cada uno le llega por el chat de amigos
+/// una invitación propia, de un solo uso, con el botón «Unirme al servidor».
+#[tauri::command]
+pub async fn group_invite_friends(id: String, nodes: Vec<String>, can_host: bool, cluster: State<'_, Cluster>) -> AppResult<usize> {
+    let n = cluster.node().await?;
+    let name = host939_core::instance::load(&id).map(|c| c.name).unwrap_or_else(|_| "mi servidor".into());
+    let friends = n.friends();
+    let mut sent = 0;
+    for node in nodes {
+        let who = friends.iter().find(|f| f.node == node).map(|f| f.name.clone()).unwrap_or_else(|| "amigo".into());
+        let ticket = n.invite(&id, if can_host { "coanfitrion" } else { "jugador" }, &who).map_err(|e| AppError::invalid(e.to_string()))?;
+        if n.friend_send(&node, &format!("Te invito a «{name}» en 939 Host: {ticket}")).await.map_err(ferr)? { sent += 1; }
+    }
+    Ok(sent)
+}
+
+#[tauri::command]
+pub async fn group_refresh(id: String, cluster: State<'_, Cluster>) -> AppResult<()> {
+    if host939_core::network::load_share(&id).enabled { cluster.node().await?.refresh(&id).await; }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn group_member_perms(id: String, node: String, deny: Vec<String>, cluster: State<'_, Cluster>) -> AppResult<()> {
     cluster.node().await?.set_member_perms(&id, &node, deny).await.map_err(|e| AppError::invalid(e.to_string()))

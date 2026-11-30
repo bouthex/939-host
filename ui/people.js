@@ -65,21 +65,27 @@ function groupRow(g) {
 /* Códigos dentro de un mensaje (direcciones, puertos, comandos, ids de mods, enlaces): se
    marcan y se copian con un toque. Nunca se ejecuta nada: un comando solo se copia y un enlace
    se abre en el navegador solo si es http(s). */
-const CODE_RE = /(https?:\/\/[^\s<>"]+)|([a-z0-9-]{1,63}\.939host(?::\d{1,5})?)|((?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?)|(\[[0-9a-f:]+\](?::\d{1,5})?)|((?:[a-z0-9-]+\.)+[a-z]{2,}:\d{1,5})|((?:^|(?<=\s))\/[a-z][a-z0-9_:.-]*(?: [^\n]*)?)|(\b[a-z0-9_.-]{2,}:[a-z0-9_./-]{2,}\b)|(\b(?:puerto|port)\s+\d{2,5}\b)/gi;
-const CODE_KIND = ['Enlace', 'Dirección .939host', 'IP', 'IP', 'Dirección', 'Comando', 'Id', 'Puerto'];
+const CODE_RE = /(939-[a-z2-7]{40,})|(https?:\/\/[^\s<>"]+)|([a-z0-9-]{1,63}\.939host(?::\d{1,5})?)|((?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?)|(\[[0-9a-f:]+\](?::\d{1,5})?)|((?:[a-z0-9-]+\.)+[a-z]{2,}:\d{1,5})|((?:^|(?<=\s))\/[a-z][a-z0-9_:.-]*(?: [^\n]*)?)|(\b[a-z0-9_.-]{2,}:[a-z0-9_./-]{2,}\b)|(\b(?:puerto|port)\s+\d{2,5}\b)/gi;
+const CODE_KIND = ['Invitación', 'Enlace', 'Dirección .939host', 'IP', 'IP', 'Dirección', 'Comando', 'Id', 'Puerto'];
 function linkify(text) {
   let out = '', last = 0;
   for (const m of text.matchAll(CODE_RE)) {
     const t = m[0], k = m.slice(1).findIndex((x) => x != null);
     out += esc(text.slice(last, m.index)).replace(/\n/g, '<br>');
-    const val = k === 7 ? t.replace(/\D+/g, '') : t;
+    const val = k === 8 ? t.replace(/\D+/g, '') : t;
     out += k === 0
+      ? `<span class="code-chip"><button class="lnk" data-a="chat-join" data-ticket="${esc(t)}" title="Unirme a este servidor">${icon('plus', 12)} Unirme al servidor</button><button class="cc" data-a="copy" data-text="${esc(t)}" data-msg="Código copiado" aria-label="Copiar código">${icon('copy', 12)}</button></span>`
+      : k === 1
       ? `<span class="code-chip"><button class="lnk" data-a="chat-link" data-url="${esc(t)}" title="Abrir en el navegador">${esc(t)}</button><button class="cc" data-a="copy" data-text="${esc(t)}" data-msg="Enlace copiado" aria-label="Copiar enlace">${icon('copy', 12)}</button></span>`
-      : `<button class="code-chip mono" data-a="copy" data-text="${esc(val)}" data-msg="${CODE_KIND[k]} copiado" title="${CODE_KIND[k]}: tocá para copiar${k === 5 ? ' (no se ejecuta)' : ''}">${esc(t)}${icon('copy', 12)}</button>`;
+      : `<button class="code-chip mono" data-a="copy" data-text="${esc(val)}" data-msg="${CODE_KIND[k]} copiado" title="${CODE_KIND[k]}: tocá para copiar${k === 6 ? ' (no se ejecuta)' : ''}">${esc(t)}${icon('copy', 12)}</button>`;
     last = m.index + t.length;
   }
   return out + esc(text.slice(last)).replace(/\n/g, '<br>');
 }
+A['chat-join'] = async (el) => {
+  el.disabled = true;
+  try { const r = await invoke('remote_join', { ticket: el.dataset.ticket }); toast(`Te uniste a ${r.name}`); go('servers'); } catch (e) { fail(e); el.disabled = false; }
+};
 // Enlaces de sitios conocidos se abren; el resto se copia (939 Host no abre direcciones desconocidas).
 A['chat-link'] = async (el) => {
   try { await invoke('open_link', { url: el.dataset.url }); }

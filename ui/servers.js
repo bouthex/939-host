@@ -12,7 +12,7 @@ routes.servers = async function renderServers() {
   const players = servers.reduce((n, s) => n + (s.status === 'running' ? s.players.length : 0), 0);
   main.innerHTML = `<div class="page">
     <div class="head"><div><h1>Servidores</h1><p class="sub">${online ? `${online} funcionando · ${players} ${players === 1 ? 'jugador conectado' : 'jugadores conectados'}` : 'Ninguno está funcionando ahora.'}</p></div>
-      <div class="btns"><button class="btn" data-a="nav" data-route="friends">${icon('link')}Unirme con un código</button><button class="btn" data-a="nav" data-route="modpack">${icon('layers')}Desde un modpack</button><button class="btn pri" data-a="new">${icon('plus')}Crear servidor</button></div></div>
+      <div class="btns"><button class="btn icon" data-a="servers-refresh" title="Actualizar" aria-label="Actualizar">${icon('refresh', 16)}</button><button class="btn" data-a="nav" data-route="friends">${icon('link')}Unirme con un código</button><button class="btn" data-a="nav" data-route="modpack">${icon('layers')}Desde un modpack</button><button class="btn pri" data-a="new">${icon('plus')}Crear servidor</button></div></div>
     <div class="card list srv-list">${servers.map(serverRow).join('')}</div>
     <div id="linked-box"></div>
     <div class="grid2">
@@ -63,6 +63,11 @@ A['linked-add'] = async () => {
   paintLinked();
 };
 A['linked-remove'] = async (el) => { try { await invoke('linked_remove', { id: el.dataset.id }); } catch (e) { fail(e); } paintLinked(); };
+A['servers-refresh'] = async (el) => {
+  el.disabled = true;
+  await Promise.all((state.servers || []).map((sv) => invoke('group_refresh', { id: sv.config.id }).catch(() => {})));
+  await routes.servers(); toast('Actualizado');
+};
 /* ⋮ de cada servidor: acciones secundarias. */
 A['srv-menu'] = async (el, ev) => {
   ev?.stopPropagation?.();
